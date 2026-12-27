@@ -24,7 +24,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.6.0.0")]
+[assembly: AssemblyVersion("0.6.1.0")]
 
 namespace MovieQualityChecker
 {
@@ -477,7 +477,9 @@ namespace MovieQualityChecker
     {
         public static volatile bool Cancel; public static volatile string Current = "";
         public static int Done, Total, Fresh;
-        public static string Player = "mpc-be64";   // files are not checked while this process runs; the tests change it
+        public static string Player = "mpc-be64";   // files are not checked while it plays; the tests change it
+        // ponytail: an idle MPC-BE is recognised by its bare window title; if it is set never to show the file name there, it always looks idle
+        public static bool Playing { get { return Process.GetProcessesByName(Player).Any(p => { try { return !p.MainWindowTitle.StartsWith("MPC-BE"); } catch { return false; } }); } }
         static readonly HashSet<string> EXT = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mkv", ".mp4", ".m4v", ".avi", ".m2ts", ".ts", ".mov", ".wmv", ".webm", ".mpg", ".iso" };
         // Only audio formats that can carry Atmos or DTS:X (no mp3, flac, ogg...)
         static readonly HashSet<string> AUDIO = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mka", ".m4a", ".eac3", ".ec3", ".ac3", ".ddp", ".thd", ".truehd", ".mlp", ".dts", ".dtshd", ".dtsma" };
@@ -562,7 +564,7 @@ namespace MovieQualityChecker
                 }
                 // Looks for holes and missing ends; not while a movie is playing, next time
                 if (f.IsAudio) f.Gaps = "";
-                else if (f.Gaps == null && f.Probe != null && !stop() && Process.GetProcessesByName(Player).Length == 0)
+                else if (f.Gaps == null && f.Probe != null && !stop() && !Playing)
                 {
                     Current = f.Name;
                     f.Gaps = Integrity.Check(f.Probe, stop);
@@ -1226,7 +1228,7 @@ namespace MovieQualityChecker
             AcceptButton = btnScan;
 
             Panel statusBar = new Panel { Dock = DockStyle.Bottom, Height = 26 };
-            lblStatus.Dock = DockStyle.Fill; lblStatus.TextAlign = ContentAlignment.MiddleLeft; lblStatus.AutoEllipsis = true;
+            lblStatus.Dock = DockStyle.Fill; lblStatus.UseMnemonic = false; lblStatus.TextAlign = ContentAlignment.MiddleLeft; lblStatus.AutoEllipsis = true;
             lblStatus.Text = L.T("Drag folders or files here to add them to the index, or choose a folder and press Scan.", "Trascina qui cartelle o file per aggiungerli all'indice, oppure scegli una cartella e premi Analizza.");
             prog.Dock = DockStyle.Right; prog.Width = 220; prog.Visible = false;
             statusBar.Controls.Add(lblStatus); statusBar.Controls.Add(prog);
@@ -1349,8 +1351,9 @@ namespace MovieQualityChecker
             scenePanel.Controls.Add(sceneList); scenePanel.Controls.Add(sceneHead);
             info.Controls.Add(txtInfo); info.Controls.Add(scenePanel);
             info.Resize += (s, e) => scenePanel.Width = info.Width / 2;
-            soundTimer.Tick += (s, e) => { if (!Analysing) return; btnCancel.Enabled = !Speakers.Cancel; if (!Busy && analysing != null) lblStatus.Text = analysing; };
-            right.Panel1.Controls.Add(lv); right.Panel1.Controls.Add(lblDir); right.Panel1.Controls.Add(info); right.Panel1.Controls.Add(bottom);
+            soundTimer.Tick += (s, e) => { if (!Analysing) return; btnCancel.Enabled = !Speakers.Cancel; ShowAnalysis(); if (!Busy) lblStatus.Text = analysing; };
+            soundPanel.Controls.Add(soundText); soundPanel.Controls.Add(soundProg);
+            right.Panel1.Controls.Add(lv); right.Panel1.Controls.Add(soundPanel); right.Panel1.Controls.Add(lblDir); right.Panel1.Controls.Add(info); right.Panel1.Controls.Add(bottom);
             right.Panel2.Controls.Add(dirs); right.Panel2.Controls.Add(lblDirs);
             split.Panel2.Controls.Add(right);
             Controls.Add(split); Controls.Add(top); Controls.Add(statusBar);
@@ -1673,7 +1676,11 @@ namespace MovieQualityChecker
         DataObject DragData() { return new DataObject(DataFormats.FileDrop, Sel().Select(f => f.FullPath).ToArray()); }
         void SelectAll() { lv.BeginUpdate(); foreach (ListViewItem i in lv.Items) i.Selected = true; lv.EndUpdate(); }
         bool Busy { get { return worker != null && worker.IsAlive && !quiet; } }
-        Thread analysis; volatile string analysing;
+        Thread analysis; volatile string analysing; volatile int analysed; DateTime analysisStart;
+        // visible progress of the sound analysis, above the list
+        readonly Panel soundPanel = new Panel { Dock = DockStyle.Top, Height = 66, Visible = false, BackColor = Color.LightYellow, Padding = new Padding(8, 6, 8, 8) };
+        readonly Label soundText = new Label { Dock = DockStyle.Fill, AutoEllipsis = true, UseMnemonic = false, ForeColor = Color.Black };
+        readonly ProgressBar soundProg = new ProgressBar { Dock = DockStyle.Bottom, Height = 14 };
 #if !LINUX
         bool askedTrueHdd;
 #endif
@@ -1700,9 +1707,10 @@ namespace MovieQualityChecker
                 download = MessageBox.Show(this, L.T("To rate the height channels the app needs truehdd, a small free program (1.4 MB) from github.com/truehdd. Download it?", "Per valutare i canali in alto serve truehdd, un piccolo programma gratuito (1,4 MB) da github.com/truehdd. Scaricarlo?"), "Movie quality checker", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
             }
 #endif
-            Speakers.Cancel = false; analysing = null;
+            Speakers.Cancel = false; analysed = 0; analysisStart = DateTime.Now;
+            analysing = download ? L.T("Downloading truehdd...", "Scarico truehdd...") : L.T("Preparing the sound analysis...", "Preparo l'analisi dell'audio...");
             analysis = new Thread(() => Analyse(queue, ffmpeg, truehdd, download)) { IsBackground = true };
-            analysis.Start(); soundTimer.Start(); btnCancel.Enabled = true;
+            analysis.Start(); soundTimer.Start(); btnCancel.Enabled = true; ShowAnalysis(); soundPanel.Visible = true;
         }
 
         // Background thread, one movie at a time
@@ -1716,14 +1724,14 @@ namespace MovieQualityChecker
             {
                 Film q = queue[i];
                 string status = string.Format(L.T("Analysing the sound {0} of {1}: {2}, ", "Analisi dell'audio {0} di {1}: {2}, "), i + 1, queue.Count, q.Name);
-                analysing = status + "0%";
+                analysed = 0; analysing = status + "0%";
                 try
                 {
                     Film now = new Film { FullPath = q.FullPath, Name = q.Name, IsDisc = q.IsDisc, Probe = Scanner.Media(q) };
                     Scanner.Read(now, probe, false);   // the stream numbers are not in the index
                     Track t = Speakers.Pick(now.Tracks);
                     if (now.Err != null || t == null) throw new IOException(now.Err ?? L.T("no track with 6 or more channels", "nessuna traccia con 6 o pi\u00f9 canali"));
-                    Speakers.Sound s = Speakers.Measure(ffmpeg, probe, truehdd, now.Probe, t.Stream, t.Atmos && t.Codec == "truehd", now.Seconds, p => analysing = status + p + "%");
+                    Speakers.Sound s = Speakers.Measure(ffmpeg, probe, truehdd, now.Probe, t.Stream, t.Atmos && t.Codec == "truehd", now.Seconds, p => { analysed = p; analysing = status + p + "%"; });
                     noSpace |= s.Note == "nd";
                     string result = Speakers.Rate(s.Front, s.Sides, s.Rear, s.Up, s.All).Replace("|", (s.Note == "" ? "" : " " + s.Note) + "|");
                     bool first = !Cache.AnyScenes();
@@ -1739,16 +1747,27 @@ namespace MovieQualityChecker
         void Analysed(string key, string result, bool first)
         {
             foreach (Film f in films) if (f.Key == key) f.Scenes = result;
-            if (first && Cache.Columns.All(c => c.Key != "prova")) Cache.Columns = Cache.Columns.Concat(new[] { new KeyValuePair<string, int>("prova", 210) }).ToArray();
+            if (first && Cache.Columns.All(c => c.Key != "prova"))
+            {
+                // next to the name, where it is seen without scrolling
+                List<KeyValuePair<string, int>> cols = Cache.Columns.ToList(); cols.Insert(cols.FindIndex(c => c.Key == "film") + 1, new KeyValuePair<string, int>("prova", 170));
+                Cache.Columns = cols.ToArray();
+            }
             Cache.Save(); Rebuild();
         }
 
         void AnalysisDone(int done, string failed, bool noSpace)
         {
-            soundTimer.Stop(); analysis = null; btnCancel.Enabled = worker != null && worker.IsAlive;
+            soundTimer.Stop(); soundPanel.Visible = false; analysis = null; btnCancel.Enabled = worker != null && worker.IsAlive;
             lblStatus.Text = (Speakers.Cancel ? L.T("Sound analysis stopped. ", "Analisi dell'audio interrotta. ") : "") + L.T("Movies analysed: ", "Film analizzati: ") + done + "."
                 + (noSpace ? L.T("  Height skipped: less than 10 GB free on the temporary drive.", "  Alto non misurato: meno di 10 GB liberi sul disco temporaneo.") : "")
                 + (failed == null ? "" : L.T("  Not analysed: ", "  Non analizzato: ") + failed);
+        }
+
+        void ShowAnalysis()
+        {
+            soundText.Text = analysing + "   (" + (DateTime.Now - analysisStart).ToString(@"h\:mm\:ss") + ")\n" + L.T("The scenes will appear at the bottom right when the movie is done. You can keep using the app.", "Le scene compaiono in basso a destra quando il film \u00e8 finito. Intanto puoi usare l'app.");
+            soundProg.Style = analysed == 0 ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous; soundProg.Value = Math.Max(0, Math.Min(100, analysed));
         }
 
         void ShowScenes(Film f)
@@ -1864,7 +1883,7 @@ namespace MovieQualityChecker
             if (probe == null || worker != null || moving || dragOut || menu.Visible || dirMenu.Visible || (Visible && !CanFocus)) return;   // the list must not change under your hands
             DateTime now = DateTime.UtcNow; List<string> due;
             if ((now - lastWatch).TotalSeconds > 60) Watch();
-            bool playing = Process.GetProcessesByName("mpc-be64").Length > 0;
+            bool playing = Scanner.Playing;
             if ((now - lastFull).TotalMinutes > 10 && !playing) { lastFull = now; foreach (string r in Cache.Roots) Note(r, 0); }   // safety net: file listing only, a couple of seconds
             lock (dirty) { due = dirty.Where(d => d.Value <= now).Select(d => d.Key).ToList(); foreach (string p in due) dirty.Remove(p); }
             due = due.Where(p => Cache.Covering(p) != null || Cache.Roots.Any(r => Cache.Under(r, p)) || films.Any(f => Cache.Under(f.FullPath, p))).ToList();
@@ -1959,7 +1978,7 @@ namespace MovieQualityChecker
             if (films.Count == 0) films = Cache.Known();
             Cache.RememberAll(); Cache.Save(); FillRoots();
             pending = show; started = DateTime.Now; Scanner.Total = 0; Scanner.Done = 0; Rebuild();
-            Working(); Launch(valid.ToArray(), !force ? 6 : Process.GetProcessesByName("mpc-be64").Length > 0 ? 1 : 3, null, force);
+            Working(); Launch(valid.ToArray(), !force ? 6 : Scanner.Playing ? 1 : 3, null, force);
         }
 
         void StartScan(bool auto = false)
@@ -2001,7 +2020,7 @@ namespace MovieQualityChecker
             Rebuild(); SyncPath(); lastFull = DateTime.UtcNow;
             quiet = true; started = DateTime.Now; Scanner.Total = 0; Scanner.Done = 0; Scanner.Cancel = false;
             lastTick = keepMessage ? "" : lblStatus.Text; btnCancel.Enabled = true; prog.Style = ProgressBarStyle.Marquee; prog.Visible = true; timer.Start();
-            bool playing = Process.GetProcessesByName("mpc-be64").Length > 0;   // with a movie open reads one file at a time, so it does not steal bandwidth
+            bool playing = Scanner.Playing;   // with a movie open reads one file at a time, so it does not steal bandwidth
             Launch(Cache.Roots.ToArray(), playing ? 1 : 6, l => { if (films.Count == 0) { films = l.Where(f => f.Tracks.Count > 0).ToList(); Rebuild(); Remember(); } });
         }
         void StopQuiet()

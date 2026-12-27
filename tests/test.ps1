@@ -235,7 +235,9 @@ function Test-Gaps {
     }
     Check ($null -eq $I::Check("$d\short.mkv", [Func[bool]] { $true }, 20MB) -and $I::Check("$d\short.mkv", $null, 1GB) -eq '') 'stopped = not checked; small files are fine'
 
+    $Sc::Player = (Get-Process -Id $PID).ProcessName; $busy = $Sc::Playing   # its title is not the one of an idle MPC-BE
     $Sc::Player = 'mqc-no-player'   # a movie open on this PC must not change the result
+    Check ($busy -and -not $Sc::Playing) 'player: busy and absent are told apart'
     $scan = $Sc::Scan([string[]]@($d), $pr, 2, $null, $false, $false)
     $short = $scan | Where-Object { $_.Name -eq 'short.mkv' }; $stray = $scan | Where-Object { $_.Name -eq 'stray.mkv' }
     $list = [MovieQualityChecker.Group]::All | Where-Object { $_.Name -eq 'Incomplete or damaged' }
