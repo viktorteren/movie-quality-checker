@@ -441,7 +441,7 @@ namespace MovieQualityChecker
         readonly Label state = new Label { AutoSize = false, Dock = DockStyle.Bottom, Height = 48, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 12, 0) };
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 50 };
         public readonly MixOutput Out = new MixOutput(); Process player; IntPtr hwnd; readonly double from;
-        bool loaded, hold, resume, playing, wasPlaying, seeking, closing; double seekTo; int seekAt, changedAt, askedAt; readonly List<double> errors = new List<double>();
+        bool loaded, hold, resume, playing, seeking, closing; double seekTo; int seekAt, changedAt, askedAt, pausedAt, decodedAt; readonly List<double> errors = new List<double>();
         public double LastError; public int Corrections, Loads;
 
         public MixWindow(string ffmpeg, string truehdd, string mpc, string file, string title, Track dub, Track original, string dubName, string originalName, double from)
@@ -497,19 +497,19 @@ namespace MovieQualityChecker
             switch ((uint)c.What.ToInt64())
             {
                 case CONNECT: if (long.TryParse(s, out h)) hwnd = new IntPtr(h); break;
-                case STATE: if (s == "2" && !loaded) { loaded = true; hold = resume = true; playing = true; } break;
+                case STATE: if (s == "2" && !loaded) { loaded = true; hold = resume = true; playing = true; pausedAt = now - 1700; } break;
                 case PLAYMODE:
-                    bool play = s == "0"; if (play != playing) { wasPlaying = playing; changedAt = now; } playing = play;
+                    bool play = s == "0"; if (play != playing) changedAt = now; playing = play;
+                    if (play && (hold || seeking)) resume = true;   // after a jump MPC-BE starts again only if it was playing
                     if (!hold && !seeking) Out.Paused = !play; errors.Clear(); break;
                 case SEEK: if (number && loaded) Jump(t, now); break;
                 case POSITION: if (number) Position(t, now); break;
                 case DISCONNECT: BeginInvoke(new Action(Close)); break;
             }
         }
-        // MPC-BE pauses for a moment while it jumps: that is not a pause of the user
         void Jump(double t, int now)
         {
-            if (!hold) resume = playing || wasPlaying && now - changedAt < 400;
+            if (!hold) resume = playing;
             Out.Paused = true; errors.Clear(); seeking = true; seekTo = t; seekAt = now;
         }
         void Position(double t, int now)
@@ -520,23 +520,23 @@ namespace MovieQualityChecker
             double e = errors.OrderBy(x => x).ElementAt(2); errors.Clear(); LastError = e;
             if (Math.Abs(e) > 0.006) { Out.Correct(e); Corrections++; }
         }
-        void Decode(double t) { MixSource old = Out.Source; Out.Source = new MixSource(ffmpeg, truehdd, file, dub, original, Math.Max(0, t)); Loads++; if (old != null) old.Dispose(); }
+        void Decode(double t) { MixSource old = Out.Source; Out.Source = new MixSource(ffmpeg, truehdd, file, dub, original, Math.Max(0, t)); Loads++; decodedAt = Environment.TickCount; if (old != null) old.Dispose(); }
 
         void Tick()
         {
             if (player != null && player.HasExited) { Close(); return; }
             int now = Environment.TickCount; MixSource s = Out.Source; string error = Out.Error ?? (s == null ? null : s.Error);
             if (error != null) { if (playing) Send(DO_PAUSE); state.Text = L.T("Error: ", "Errore: ") + error; return; }
-            if (hold && playing) Send(DO_PAUSE);
+            if (hold && playing && now - pausedAt > 2000) { pausedAt = now; Send(DO_PAUSE); }   // once: insisting while it is still loading can crash it
             if (seeking && now - seekAt > 200)   // the slider sends many jumps: only the last one counts
             {
                 seeking = false; long at = s == null ? -1 : (long)((seekTo - s.Start) * MixSource.RATE);
                 if (s != null && s.Has(at)) { s.Play = at; if (!hold) Out.Paused = !playing; }
-                else { hold = true; Decode(seekTo); if (playing) Send(DO_PAUSE); return; }
+                else { hold = true; Decode(seekTo); pausedAt = now; if (playing) Send(DO_PAUSE); return; }
             }
-            if (!hold && !seeking && Out.Starving && playing) { hold = resume = true; Out.Paused = true; Out.Starving = false; Send(DO_PAUSE); }   // slow disk or network: the video waits
-            if (hold && !seeking && s != null && (s.Ready(s.Play, 3 * MixSource.RATE / 2) || s.Ended) && !playing) { hold = false; errors.Clear(); if (resume) Send(DO_PLAY); }
-            else if (loaded && now - askedAt >= 200 && !(hold && s != null)) { askedAt = now; Send(ASK_POSITION); }
+            if (!hold && !seeking && Out.Starving && playing) { hold = resume = true; Out.Paused = true; Out.Starving = false; pausedAt = now; Send(DO_PAUSE); }   // slow disk or network: the video waits
+            if (hold && !seeking && s != null && (s.Ready(s.Play, now - decodedAt < 1500 ? 3 * MixSource.RATE / 2 : 6 * MixSource.RATE) || s.Ended)   /* a slow disk or network needs a larger reserve */ && !playing) { hold = false; errors.Clear(); if (resume) Send(DO_PLAY); }
+            else if (loaded && now - askedAt >= 200 && (s == null ? !playing : playing && !hold)) { askedAt = now; Send(ASK_POSITION); }
             state.Text = hold || seeking || !loaded ? L.T("Preparing the sound: the video starts by itself...", "Preparo l'audio: il video parte da solo...")
                 : (playing ? L.T("Playing: ", "In riproduzione: ") : L.T("Paused: ", "In pausa: ")) + names[Out.Mode];
         }

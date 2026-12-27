@@ -648,6 +648,13 @@ namespace MovieQualityChecker
             catch { return f.FullPath; }
         }
 
+        // Blu-ray with the movie in several streams: another one is at least a third of the largest
+        public static bool Split(Film f)
+        {
+            try { long[] s = new DirectoryInfo(Path.Combine(f.FullPath, "BDMV", "STREAM")).GetFiles("*.m2ts").Select(x => x.Length).OrderByDescending(x => x).ToArray(); return s.Length > 1 && s[1] > s[0] / 3; }
+            catch { return false; }
+        }
+
         public static void Read(Film f, string probe, bool measure)
         {
             if (f.Err != null) return;
@@ -2354,7 +2361,7 @@ namespace MovieQualityChecker
         void FillMixMenu(ToolStripMenuItem item)
         {
             List<Film> sel = Sel(); Film f = sel.Count == 1 ? sel[0] : null; item.DropDownItems.Clear();
-            List<Track> dubs = f == null || f.IsAudio || f.IsDisc || f.Err != null ? new List<Track>() : Mix.Dubs(f.Tracks);
+            List<Track> dubs = f == null || f.IsAudio || f.Err != null ? new List<Track>() : Mix.Dubs(f.Tracks);
             item.Enabled = !Busy && probe != null && mixing == null && dubs.Count > 0;
             Func<string, string> spoken = l => L.It ? Title(l).ToLower() : Title(l);
             foreach (Track t in dubs.OrderByDescending(x => x.Lang == L.T("eng", "ita")).ThenBy(x => Title(x.Lang), StringComparer.CurrentCultureIgnoreCase))
@@ -2371,7 +2378,8 @@ namespace MovieQualityChecker
             if (!File.Exists(Players.MpcBe)) { if (MessageBox.Show(this, L.T("The MIX plays the video in MPC-BE, a free player. Open its download page?", "Il MIX riproduce il video in MPC-BE, un lettore gratuito. Aprire la pagina per scaricarlo?"), name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) Process.Start(Players.URL); return; }
             bool fetch = truehdd == null;
             if (fetch && MessageBox.Show(this, L.T("To read the Atmos objects the app needs truehdd, a small free program (1.4 MB) from github.com/truehdd. Download it?", "Per leggere gli oggetti Atmos serve truehdd, un piccolo programma gratuito (1,4 MB) da github.com/truehdd. Scaricarlo?"), name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            Film now = new Film { FullPath = f.FullPath, Name = f.Name, Probe = Scanner.Media(f) }; Cursor = Cursors.AppStarting;
+            if (f.IsDisc && Scanner.Split(f)) { MessageBox.Show(this, L.T("This disc splits the movie into several files: the MIX cannot play it yet.", "Questo disco divide il film in pi\u00f9 file: il MIX non pu\u00f2 ancora riprodurlo."), name); return; }
+            Film now = new Film { FullPath = f.FullPath, Name = f.Name, IsDisc = f.IsDisc, Probe = Scanner.Media(f) }; Cursor = Cursors.AppStarting;
             Task.Factory.StartNew(() => { if (fetch) truehdd = Tools.DownloadTrueHdd(); Scanner.Read(now, probe, false); }).ContinueWith(t =>   // the stream numbers are not in the index
             {
                 Cursor = Cursors.Default; if (IsDisposed || mixing != null) return;
