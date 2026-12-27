@@ -154,11 +154,11 @@ namespace MovieQualityChecker
         {
             get
             {
-                return Label + "\n" + (Lossless ? L.T("Lossless: identical to the studio master.\nIts bitrate does not measure the quality and does not count in the order.", "Senza perdita: identica al master dello studio.\nIl bitrate non ne misura la qualit\u00e0 e non conta nell'ordine.")
+                return Label + "\n" + (Lossless ? L.T("Lossless: identical to the studio master.\nIts bitrate does not measure the quality: in the order it only counts between equal formats.", "Senza perdita: identica al master dello studio.\nIl bitrate non ne misura la qualit\u00e0: nell'ordine conta solo a parit\u00e0 di formato.")
                     : L.T("Lossy: part of the sound was discarded to save space.\nWith the same format and channels, a higher bitrate is better.", "Compressa: una parte del suono \u00e8 stata scartata per occupare meno.\nA parit\u00e0 di formato e canali, un bitrate pi\u00f9 alto \u00e8 meglio."));
             }
         }
-        public long Rank { get { return Score * 1000000L + (Lossless ? 0 : Kbps); } }   // order: format first, then bitrate, which only means something for lossy tracks
+        public long Rank { get { return Score * 1000000L + Kbps; } }   // order: format first, then bitrate
         public int Score
         {
             get

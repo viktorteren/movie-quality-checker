@@ -93,7 +93,7 @@ function Test-Pure {
     Test-Order 'fidelity first, kept by Save and Load: lossless surround before Atmos in DD+' ($best + $loss + $plus + $rest)
     $Ca::FidelityFirst = $false; $Ca::Save()
     $a = New-Object MovieQualityChecker.Track; $a.Codec = 'truehd'; $a.Ch = 8; $a.Kbps = 5000; $b = New-Object MovieQualityChecker.Track; $b.Codec = 'truehd'; $b.Ch = 8; $b.Kbps = 2500
-    Check ($a.Rank -eq $b.Rank -and $a.Quality -eq 'lossless') 'order: the bitrate does not count between lossless tracks'
+    Check ($a.Rank -gt $b.Rank -and $a.Quality -eq 'lossless') 'order: with the same format the higher bitrate comes first, lossless tracks too'
     # language: default from the system, a saved choice wins
     Check ($Lg::Pick('', 'it') -and -not $Lg::Pick('', 'en') -and -not $Lg::Pick('', 'fr')) 'default language: Italian only on an Italian system'
     Check ($Lg::Pick('it', 'en') -and -not $Lg::Pick('en', 'it')) 'saved language wins over the system'
