@@ -28,7 +28,8 @@ The executable is not signed, so Windows may show a warning the first time. If y
 - **Your columns:** right-click, then "Columns", to remove them or add one for each language found; drag the headers to reorder them.
 - **Search:** at the bottom, by name, with several words in any order (Ctrl+F).
 - **Excluded folders:** right-click a subfolder to leave it out of the index, or to bring it back.
-- **Playback:** double-click, or drag into MPC-BE; without MPC-BE the default player opens.
+- **Playback:** double-click, or drag into MPC-BE; without MPC-BE the default player opens. On Windows the app tells you when that player may not pass Atmos or DTS:X on to your soundbar or receiver.
+- **Languages:** English, or Italian if that is the system language. Change it in the Options menu.
 
 Movies are moved only when you ask for it, and never over a file that already exists.
 
