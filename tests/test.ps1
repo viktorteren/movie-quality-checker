@@ -323,26 +323,30 @@ function New-Series([int]$n, [double]$value, [int]$from = 0, [int]$to = -1) {
 function Test-Scenes {
     $S = [MovieQualityChecker.Speakers]
     $front = New-Series 300 0.1; $quiet = New-Series 300 0
-    $r = $S::Rate($front, $quiet, (New-Series 300 0.05 100 130), $null, $null)
+    $r = $S::Rate($front, $quiet, (New-Series 300 0.05 100 130), $null, $null, $null)
     $sc = @($S::Scenes($r))
     Check ($r.StartsWith('r3 s1|') -and $sc.Count -eq 1 -and $sc[0].Zone -eq 'r' -and $sc[0].Start -eq 100 -and $sc[0].Percent -eq 33) "rear burst only: $r"
-    $r = $S::Rate($front, $quiet, $quiet, (New-Series 300 0.044 200 215), (New-Series 300 0.1))
-    Check ($r.StartsWith('h2 r1 s1|h200:44')) "height burst only: $r"
-    $r = $S::Rate($quiet, $quiet, $quiet, $null, $null)
+    $r = $S::Rate($front, $quiet, $quiet, (New-Series 300 0.044 200 215), $quiet, (New-Series 300 0.1))
+    Check ($r.StartsWith('h2 b1 r1 s1|h200:44') -and $r -notlike '*b200*') "height burst only, not behind: $r"
+    $r = $S::Rate($front, $quiet, $quiet, (New-Series 300 0.044 200 215), (New-Series 300 0.03 200 215), (New-Series 300 0.1))
+    Check ($r.StartsWith('h2 b2 r1 s1|h200:44') -and $r -like '* b200:30*') "height burst behind: $r"
+    $r = $S::Rate($quiet, $quiet, $quiet, $null, $null, $null)
     Check ($r -eq 'r1 s1|') "silence: $r"
-    $r = $S::Rate($front, (New-Series 300 0.1), $null, $null, $null)
+    $r = $S::Rate($front, (New-Series 300 0.1), $null, $null, $null, $null)
     $sc = @($S::Scenes($r)); $apart = $true
     for ($i = 1; $i -lt $sc.Count; $i++) { if ($sc[$i].Start - $sc[$i - 1].Start -lt 60) { $apart = $false } }
     Check ($r.StartsWith('s5|') -and $sc.Count -eq 5 -and $apart) "5.1: no rear, 5 scenes a minute apart: $r"
     $r = 'h4 r3 s5 nt|h1911:44 r2002:31 s310:52'
     Check ($S::Summary($r) -eq 'Height 4  Rear 3  Sides 5' -and $S::Points($r) -eq 12 -and @($S::Scenes($r)).Count -eq 3 -and @($S::Scenes($r))[1].Start -eq 2002) 'result string read back'
+    $r = 'h4 b2 r3 s5|h1911:44 b1911:20 r2002:31'
+    Check ($S::Summary($r) -eq 'Height 4  Rear height 2  Rear 3  Sides 5' -and $S::Points($r) -eq 12 -and @($S::Scenes($r))[1].Zone -eq 'b') 'rear height read back, not counted twice in the points'
 
-    # channel k of the decoded audio is the k-th object id: LFE 3 ignored, bed 8 up, object 10 at its height
-    $meta = '  - ID: 10', '    samplePos: 0', '    pos: [0, 1, 0.5]', '  - ID: 3', '    samplePos: 0', '  - ID: 8', '    samplePos: 0', '  - ID: 10', '    samplePos: 48000', '    pos: [0, 1, 1]'
+    # channel k of the decoded audio is the k-th object id: LFE 3 ignored, bed 8 up, object 10 at its height, first in front and then behind
+    $meta = '  - ID: 10', '    samplePos: 0', '    pos: [0, 1, 0.5]', '  - ID: 3', '    samplePos: 0', '  - ID: 8', '    samplePos: 0', '  - ID: 10', '    samplePos: 48000', '    pos: [0, -1, 1]'
     $ch = New-Object 'Collections.Generic.List[double[]]'; $ch.Add([double[]](9, 1, 2)); $ch.Add([double[]](9, 1, 2))
-    $up = New-Object double[] 2; $all = New-Object double[] 2
-    $S::Heights([string[]]$meta, $ch, 0, $up, $all)
-    Check ($all[0] -eq 3 -and $up[0] -eq 2 -and $up[1] -eq 3) 'height from the object metadata'
+    $up = New-Object double[] 2; $back = New-Object double[] 2; $all = New-Object double[] 2
+    $S::Heights([string[]]$meta, $ch, 0, $up, $back, $all)
+    Check ($all[0] -eq 3 -and $up[0] -eq 2 -and $up[1] -eq 3 -and $back[0] -eq 0 -and $back[1] -eq 2) 'height and rear height from the object metadata'
     $P = [MovieQualityChecker.Players]
     Check ($P::Args('C:\x\mpc-hc64.exe', 'D:\a b.mkv', 7) -eq '"D:\a b.mkv" /start 7000' -and $P::Args('C:\x\vlc.exe', 'D:\a.mkv', 7) -eq '--start-time=7 "D:\a.mkv"' -and $null -eq $P::Args('C:\x\wmplayer.exe', 'D:\a.mkv', 7)) 'player arguments to start at a second'
 

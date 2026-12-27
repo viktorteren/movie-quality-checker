@@ -21,7 +21,7 @@ The executable is not signed, so Windows may show a warning the first time. If y
 - **Music:** separate audio files in Atmos or DTS:X.
 - **Misleading names:** flags files whose name promises Atmos or DTS:X when the tracks do not have it.
 - **Incomplete files:** finds downloads and copies that did not finish, by looking for empty parts and for files shorter than they declare. It samples the file, so it is quick but can miss small damage.
-- **Scenes to test your speakers:** on request, rates from 1 to 5 how much a movie uses the height, rear and side speakers and lists its best scenes; double-click one to play it in MPC-BE. Height is read only from Dolby TrueHD Atmos tracks. It reads the whole file: a few minutes from a local drive, much longer over a slow network.
+- **Scenes to test your speakers:** on request, rates from 1 to 5 how much a movie uses the height, rear height, rear and side speakers and lists its best scenes; double-click one to play it in MPC-BE. Height is read only from Dolby TrueHD Atmos tracks. It reads the whole file: a few minutes from a local drive, much longer over a slow network.
 - **Self-updating index:** a moved or renamed video is recognised by size and date, without reading it again.
 - **Your columns:** right-click, then "Columns", to remove them or add one for each language found; drag the headers to reorder them.
 - **Search:** at the bottom, by name, with several words in any order (Ctrl+F).

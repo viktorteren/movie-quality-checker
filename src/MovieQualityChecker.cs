@@ -24,7 +24,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.6.6.0")]
+[assembly: AssemblyVersion("0.6.7.0")]
 
 namespace MovieQualityChecker
 {
@@ -386,6 +386,7 @@ namespace MovieQualityChecker
             {
                 string n = (string)e.Attribute("n") ?? ""; if (IsLang(n)) n = Scanner.Norm(n);
                 int w; if (!int.TryParse((string)e.Attribute("w"), out w) || w < 0) w = 100;
+                if (n == "prova" && w == 170) w = 285;   // width given before the rear height was added
                 if ((BASE.Contains(n) || IsLang(n)) && c.All(x => x.Key != n)) c.Add(new KeyValuePair<string, int>(n, w));
             }
             if (c.Count == 0) return;
@@ -995,8 +996,8 @@ namespace MovieQualityChecker
         public static long MinFree = 10L << 30;   // free space needed to split a TrueHD track
         const string PREFIX = "MovieQualityChecker-";
 
-        // Sound per second: energy of each zone; Up and All only when the height is known
-        public class Sound { public double[] Front, Sides, Rear, Up, All; public string Note = ""; }
+        // Sound per second: energy of each zone; Up, Back (the part of Up behind the listener) and All only when the height is known
+        public class Sound { public double[] Front, Sides, Rear, Up, Back, All; public string Note = ""; }
         public class Scene { public char Zone; public int Start, Percent; public double Score; }
 
         public static Track Pick(IEnumerable<Track> tracks)
@@ -1006,14 +1007,14 @@ namespace MovieQualityChecker
 
         static double Db(double e) { return e > 0 ? 10 * Math.Log10(e) : -200; }
 
-        // Result as "h4 r3 s5|h1911:44 r2002:31": ratings, then zone, start second and percent of each scene
-        public static string Rate(double[] front, double[] sides, double[] rear, double[] up, double[] all)
+        // Result as "h4 b2 r3 s5|h1911:44 r2002:31": ratings, then zone, start second and percent of each scene. h height, b rear height, r rear, s sides
+        public static string Rate(double[] front, double[] sides, double[] rear, double[] up, double[] back, double[] all)
         {
             int n = front.Length;
             double[] total = Enumerable.Range(0, n).Select(i => front[i] + (sides == null ? 0 : sides[i]) + (rear == null ? 0 : rear[i])).ToArray();
             var zones = new List<Tuple<char, double[], double[]>>();
             bool height = up != null && all.Any(a => a > 0);
-            if (height) zones.Add(Tuple.Create('h', up, all));
+            if (height) { zones.Add(Tuple.Create('h', up, all)); zones.Add(Tuple.Create('b', back, all)); }
             if (rear != null) zones.Add(Tuple.Create('r', rear, total));
             if (sides != null) zones.Add(Tuple.Create('s', sides, total));
             List<string> ratings = new List<string>(); List<Scene> found = new List<Scene>();
@@ -1042,22 +1043,23 @@ namespace MovieQualityChecker
             }
             // how many scenes of each zone, and at least a minute between two of the same zone
             Dictionary<char, int> left = new Dictionary<char, int>();
-            if (height) { left['h'] = 4; left['r'] = 3; left['s'] = rear != null ? 3 : 6; }
+            if (height) { left['h'] = left['b'] = 4; left['r'] = 3; left['s'] = rear != null ? 3 : 6; }
             else { left['r'] = 5; left['s'] = rear != null ? 5 : 10; }
             List<Scene> chosen = new List<Scene>();
             foreach (Scene s in found.OrderByDescending(x => x.Score))
                 if (left[s.Zone] > 0 && chosen.All(c => c.Zone != s.Zone || Math.Abs(c.Start - s.Start) >= 60)) { chosen.Add(s); left[s.Zone]--; }
-            return string.Join(" ", ratings.ToArray()) + "|" + string.Join(" ", chosen.OrderBy(s => "hrs".IndexOf(s.Zone)).ThenByDescending(s => s.Score).Select(s => s.Zone.ToString() + s.Start + ":" + s.Percent).ToArray());
+            return string.Join(" ", ratings.ToArray()) + "|" + string.Join(" ", chosen.OrderBy(s => "hbrs".IndexOf(s.Zone)).ThenByDescending(s => s.Score).Select(s => s.Zone.ToString() + s.Start + ":" + s.Percent).ToArray());
         }
 
-        static IEnumerable<Match> Ratings(string result) { return Regex.Matches((result ?? "").Split('|')[0], @"\b([hrs])([1-5])\b").Cast<Match>(); }
+        static IEnumerable<Match> Ratings(string result) { return Regex.Matches((result ?? "").Split('|')[0], @"\b([hbrs])([1-5])\b").Cast<Match>(); }
         public static List<Scene> Scenes(string result)
         {
-            return Regex.Matches((result ?? "").Split('|').Last(), @"([hrs])(\d+):(\d+)").Cast<Match>().Select(m => new Scene { Zone = m.Groups[1].Value[0], Start = int.Parse(m.Groups[2].Value), Percent = int.Parse(m.Groups[3].Value) }).ToList();
+            return Regex.Matches((result ?? "").Split('|').Last(), @"([hbrs])(\d+):(\d+)").Cast<Match>().Select(m => new Scene { Zone = m.Groups[1].Value[0], Start = int.Parse(m.Groups[2].Value), Percent = int.Parse(m.Groups[3].Value) }).ToList();
         }
-        public static string ZoneName(char z) { return z == 'h' ? L.T("Height", "Alto") : z == 'r' ? L.T("Rear", "Dietro") : L.T("Sides", "Lati"); }
+        public static string ZoneName(char z) { return z == 'h' ? L.T("Height", "Alto") : z == 'b' ? L.T("Rear height", "Alto dietro") : z == 'r' ? L.T("Rear", "Dietro") : L.T("Sides", "Lati"); }
         public static string Summary(string result) { return string.Join("  ", Ratings(result).Select(m => ZoneName(m.Groups[1].Value[0]) + " " + m.Groups[2].Value).ToArray()); }
-        public static int Points(string result) { return Ratings(result).Sum(m => int.Parse(m.Groups[2].Value)); }
+        public static int Points(string result) { return Ratings(result).Where(m => m.Groups[1].Value != "b").Sum(   // rear height is already part of the height, and older results do not have it
+            m => int.Parse(m.Groups[2].Value)); }
 
         // ---- reading the sound with ffmpeg and truehdd
         public static volatile bool Cancel;
@@ -1124,36 +1126,38 @@ namespace MovieQualityChecker
             return seconds;
         }
 
-        // Height of the objects: channel k of the decoded audio is the k-th object ID of the metadata
-        public static void Heights(IEnumerable<string> metadata, List<double[]> channels, double offset, double[] up, double[] all)
+        // Height of the objects: channel k of the decoded audio is the k-th object ID of the metadata.
+        // Positions are [x, y, z]: y goes from 1 (screen) to -1 (back wall), z from 0 (ears) to 1 (ceiling)
+        public static void Heights(IEnumerable<string> metadata, List<double[]> channels, double offset, double[] up, double[] back, double[] all)
         {
-            var events = new SortedDictionary<int, List<KeyValuePair<long, double>>>();
+            var events = new SortedDictionary<int, List<KeyValuePair<long, double[]>>>();
             int id = -1; long at = 0;
             foreach (string raw in metadata)
             {
                 string l = raw.Trim();
-                if (l.StartsWith("- ID:")) { id = int.Parse(l.Substring(5)); if (!events.ContainsKey(id)) events[id] = new List<KeyValuePair<long, double>>(); }
+                if (l.StartsWith("- ID:")) { id = int.Parse(l.Substring(5)); if (!events.ContainsKey(id)) events[id] = new List<KeyValuePair<long, double[]>>(); }
                 else if (l.StartsWith("samplePos:")) at = long.Parse(l.Substring(10));
                 else if (l.StartsWith("pos:") && id >= 0)
                 {
                     string[] x = l.Substring(4).Trim(' ', '[', ']').Split(',');
-                    events[id].Add(new KeyValuePair<long, double>(at, double.Parse(x[2], System.Globalization.CultureInfo.InvariantCulture)));
+                    events[id].Add(new KeyValuePair<long, double[]>(at, x.Select(v => double.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray()));
                 }
             }
             int[] ids = events.Keys.ToArray(), next = new int[ids.Length];
-            double[] z = new double[ids.Length];
+            double[] y = new double[ids.Length], z = new double[ids.Length];
             for (int t = 0; t < channels.Count; t++)
             {
                 int second = (int)Math.Floor(offset + t + 0.5);
                 if (second >= all.Length) break;
                 for (int k = 0; k < ids.Length && k < channels[t].Length; k++)
                 {
-                    List<KeyValuePair<long, double>> e = events[ids[k]];
-                    while (next[k] < e.Count && e[next[k]].Key < (t + 1) * 48000L) z[k] = e[next[k]++].Value;
+                    List<KeyValuePair<long, double[]>> e = events[ids[k]];
+                    while (next[k] < e.Count && e[next[k]].Key < (t + 1) * 48000L) { double[] p = e[next[k]++].Value; y[k] = p[1]; z[k] = p[2]; }
                     if (ids[k] == 3) continue;   // LFE
-                    // 8 and 9 are the height beds, the other beds are on the floor
+                    // 8 and 9 are the height beds, in the middle of the room; the other beds are on the floor
                     double weight = ids[k] == 8 || ids[k] == 9 ? 1 : ids[k] < 10 ? 0 : Math.Max(0, Math.Min(1, z[k]));
                     up[second] += channels[t][k] * weight; all[second] += channels[t][k];
+                    back[second] += channels[t][k] * weight * Math.Max(0, Math.Min(1, -2 * y[k]));   // from the middle of the room, full from halfway to the back wall
                 }
             }
         }
@@ -1187,7 +1191,7 @@ namespace MovieQualityChecker
                 r.Front = zone(new int[] { 0, 1, 2 }); r.Sides = zone(sides); r.Rear = zone(rear);
                 if (!height) return r;
 
-                double[] up = new double[n], all = new double[n]; double offset = 0;
+                double[] up = new double[n], back = new double[n], all = new double[n]; double offset = 0;
                 string[] parts = Directory.GetFiles(dir, "*.thd").OrderBy(x => x, StringComparer.Ordinal).ToArray();
                 for (int i = 0; i < parts.Length; i++)
                 {
@@ -1197,7 +1201,7 @@ namespace MovieQualityChecker
                     {
                         if (Run(truehdd, "decode " + Os.Quote(parts[i]) + " --output-path " + Os.Quote(o) + " --loglevel off", null, out error) != 0) throw new IOException(error);
                         length = Duration(probe, audio);
-                        Heights(File.ReadLines(metadata), Levels(ffmpeg, audio, 0, "", null), offset, up, all);
+                        Heights(File.ReadLines(metadata), Levels(ffmpeg, audio, 0, "", null), offset, up, back, all);
                     }
                     catch (OperationCanceledException) { throw; }
                     catch { }   // this part has no height
@@ -1205,7 +1209,7 @@ namespace MovieQualityChecker
                     foreach (string x in new string[] { parts[i], audio, metadata, o + ".atmos" }) try { File.Delete(x); } catch { }
                     if (percent != null) percent(50 + (i + 1) * 50 / parts.Length);
                 }
-                if (all.Any(a => a > 0)) { r.Up = up; r.All = all; }
+                if (all.Any(a => a > 0)) { r.Up = up; r.Back = back; r.All = all; }
                 return r;
             }
             finally { try { Directory.Delete(dir, true); } catch { } }
@@ -1868,7 +1872,7 @@ namespace MovieQualityChecker
                     if (now.Err != null || t == null) throw new IOException(now.Err ?? L.T("no track with 6 or more channels", "nessuna traccia con 6 o pi\u00f9 canali"));
                     Speakers.Sound s = Speakers.Measure(ffmpeg, probe, Tools.Find("truehdd", here), now.Probe, t.Stream, t.Atmos && t.Codec == "truehd", now.Seconds, p => analysed = p);
                     if (s.Note == "nd") soundNoSpace = true;
-                    string result = Speakers.Rate(s.Front, s.Sides, s.Rear, s.Up, s.All).Replace("|", (s.Note == "" ? "" : " " + s.Note) + "|");
+                    string result = Speakers.Rate(s.Front, s.Sides, s.Rear, s.Up, s.Back, s.All).Replace("|", (s.Note == "" ? "" : " " + s.Note) + "|");
                     bool first = !Cache.AnyScenes();
                     Cache.SetScenes(q.Key, result); Cache.Save(); soundDone++;
                     try { BeginInvoke(new Action(() => Analysed(q.Key, result, first))); } catch { }
@@ -1885,7 +1889,7 @@ namespace MovieQualityChecker
             if (first && Cache.Columns.All(c => c.Key != "prova"))
             {
                 // next to the name, where it is seen without scrolling
-                List<KeyValuePair<string, int>> cols = Cache.Columns.ToList(); cols.Insert(cols.FindIndex(c => c.Key == "film") + 1, new KeyValuePair<string, int>("prova", 170));
+                List<KeyValuePair<string, int>> cols = Cache.Columns.ToList(); cols.Insert(cols.FindIndex(c => c.Key == "film") + 1, new KeyValuePair<string, int>("prova", 285));
                 Cache.Columns = cols.ToArray();
             }
             Cache.Save(); Rebuild();
@@ -1956,6 +1960,8 @@ namespace MovieQualityChecker
             if (!string.IsNullOrEmpty(s[0].Gaps))
                 sb.AppendLine(string.Format(L.T("Incomplete: about {0}% of the file is missing or empty.  [{1}]\r\nThe download or the copy probably did not finish: get the file again.", "Incompleto: manca o \u00e8 vuoto circa il {0}% del file.  [{1}]\r\nProbabilmente il download o la copia non sono finiti: riprendi il file."), Integrity.Percent(s[0].Gaps), s[0].Gaps));
             Track tested = string.IsNullOrEmpty(s[0].Scenes) || s[0].Scenes.StartsWith("h") ? null : Speakers.Pick(s[0].Tracks);
+            if (!string.IsNullOrEmpty(s[0].Scenes) && s[0].Scenes.StartsWith("h") && !s[0].Scenes.Contains(" b"))
+                sb.AppendLine(L.T("Rear height not rated yet: find the scenes again to add it.", "Alto dietro non ancora valutato: ripeti la ricerca delle scene per aggiungerlo."));
             if (tested != null && tested.Is3D)
                 sb.AppendLine(s[0].Scenes.Contains(" nt|") ? L.T("Height not rated: truehdd was missing.", "Alto non valutato: mancava truehdd.")
                     : tested.Atmos && tested.Codec == "truehd" ? L.T("Height could not be read from this file.", "Non \u00e8 stato possibile leggere l'alto da questo file.")
