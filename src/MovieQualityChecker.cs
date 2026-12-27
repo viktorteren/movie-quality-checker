@@ -24,7 +24,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.6.1.0")]
+[assembly: AssemblyVersion("0.6.2.0")]
 
 namespace MovieQualityChecker
 {
@@ -332,6 +332,7 @@ namespace MovieQualityChecker
         const string STORED_ALL = "Tutto l'indice";   // value written in cache.xml, whatever the language (legacy Italian text)
         public static string Lang = "";   // "en", "it", "" = follow the system
         public static bool Advice = true;   // suggest a player for Atmos and DTS:X
+        public static int InfoHeight = 150;   // height of the details below the list
         public static readonly List<string> Roots = new List<string>();   // folders and single files in the index, never one inside another
         public static readonly HashSet<string> FileRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // which of these are single files
 
@@ -434,7 +435,7 @@ namespace MovieQualityChecker
                 if (Environment.GetEnvironmentVariable("MQC_CACHE") == null && !File.Exists(FILE) && File.Exists(before)) { Directory.CreateDirectory(Path.GetDirectoryName(FILE)); File.Copy(before, FILE); }
                 if (!File.Exists(FILE)) return;
                 XElement r = XDocument.Load(FILE).Root;
-                Lang = (string)r.Attribute("lang") ?? ""; Advice = r.Attribute("noadvice") == null;
+                Lang = (string)r.Attribute("lang") ?? ""; Advice = r.Attribute("noadvice") == null; InfoHeight = (int?)r.Attribute("info") ?? 150;
                 if (Lang != "en" && Lang != "it") Lang = "";
                 L.It = L.Pick(Lang);
                 LastRoot = (string)r.Attribute("last") ?? "";
@@ -461,7 +462,7 @@ namespace MovieQualityChecker
             lock (saving) try
             {
                 XElement r;
-                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
+                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
                     e.Value.Tracks.Select(t => new XElement("t", new XAttribute("l", t.Lang), new XAttribute("c", t.Codec), new XAttribute("p", t.Profile), new XAttribute("n", t.Title),
                         new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null)))));
                 Directory.CreateDirectory(Path.GetDirectoryName(FILE));
@@ -1339,11 +1340,12 @@ namespace MovieQualityChecker
             };
             Label lblDirs = new Label { Text = L.T("Folders", "Cartelle"), Dock = DockStyle.Top, Height = 26, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) };
             right.Dock = DockStyle.Fill; right.FixedPanel = FixedPanel.Panel2;
-            Panel info = new Panel { Dock = DockStyle.Bottom, Height = txtInfo.Height };
+            Panel info = new Panel { Dock = DockStyle.Bottom, Height = Cache.InfoHeight };
             txtInfo.Dock = DockStyle.Fill;
             foreach (string c in new string[] { L.T("Time", "Minuto") + ":80", L.T("Where", "Dove") + ":100", L.T("From there", "Da l\u00ec") + ":90" }) sceneList.Columns.Add(c.Split(':')[0], int.Parse(c.Split(':')[1]));
             sceneList.Font = new Font("Segoe UI", 9.5f);
             sceneList.MouseDoubleClick += (s, e) => PlayScene();
+            sceneList.ColumnClick += (s, e) => { if (sceneCol == e.Column) sceneAsc = !sceneAsc; else { sceneCol = e.Column; sceneAsc = e.Column != 2; } SortScenes(); };
             sceneList.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { PlayScene(); e.Handled = true; e.SuppressKeyPress = true; } };
             sceneList.Enter += (s, e) => AcceptButton = null;   // Enter plays the scene, it does not start a scan
             sceneList.Leave += (s, e) => AcceptButton = btnScan;
@@ -1351,9 +1353,14 @@ namespace MovieQualityChecker
             scenePanel.Controls.Add(sceneList); scenePanel.Controls.Add(sceneHead);
             info.Controls.Add(txtInfo); info.Controls.Add(scenePanel);
             info.Resize += (s, e) => scenePanel.Width = info.Width / 2;
+            Splitter grip = new Splitter { Dock = DockStyle.Bottom, Height = 6, MinSize = 80, MinExtra = 120, BackColor = Color.Gainsboro };
+            grip.SplitterMoved += (s, e) => Cache.InfoHeight = info.Height;   // written when the app closes
+            tip.SetToolTip(grip, L.T("Drag to change the height", "Trascina per cambiare l'altezza"));
+            // a height chosen in a large window must not hide the list and the grip in a small one
+            right.Panel1.Resize += (s, e) => info.Height = Math.Max(80, Math.Min(Cache.InfoHeight, right.Panel1.Height - 200));
             soundTimer.Tick += (s, e) => { if (!Analysing) return; btnCancel.Enabled = !Speakers.Cancel; ShowAnalysis(); if (!Busy) lblStatus.Text = analysing; };
             soundPanel.Controls.Add(soundText); soundPanel.Controls.Add(soundProg);
-            right.Panel1.Controls.Add(lv); right.Panel1.Controls.Add(soundPanel); right.Panel1.Controls.Add(lblDir); right.Panel1.Controls.Add(info); right.Panel1.Controls.Add(bottom);
+            right.Panel1.Controls.Add(lv); right.Panel1.Controls.Add(soundPanel); right.Panel1.Controls.Add(lblDir); right.Panel1.Controls.Add(grip); right.Panel1.Controls.Add(info); right.Panel1.Controls.Add(bottom);
             right.Panel2.Controls.Add(dirs); right.Panel2.Controls.Add(lblDirs);
             split.Panel2.Controls.Add(right);
             Controls.Add(split); Controls.Add(top); Controls.Add(statusBar);
@@ -1687,6 +1694,7 @@ namespace MovieQualityChecker
         bool Analysing { get { return analysis != null && analysis.IsAlive; } }
         readonly System.Windows.Forms.Timer soundTimer = new System.Windows.Forms.Timer { Interval = 300 };
         readonly Panel scenePanel = new Panel { Dock = DockStyle.Right, Visible = false };
+        int sceneCol = -1; bool sceneAsc;   // -1 = as analysed: by speaker, best first
         readonly Label sceneHead = new Label { Dock = DockStyle.Top, Height = 34, AutoEllipsis = true };
         readonly ListView sceneList = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false };
 
@@ -1781,6 +1789,19 @@ namespace MovieQualityChecker
             sceneHead.Text = Speakers.Summary(f.Scenes) + L.T("  (1 to 5)\nHow much the movie uses those speakers, not how good yours are.", "  (da 1 a 5)\nQuanto il film usa quei diffusori, non quanto sono buoni i tuoi.");
             foreach (Speakers.Scene s in Speakers.Scenes(f.Scenes))
                 sceneList.Items.Add(new ListViewItem(new string[] { TimeSpan.FromSeconds(s.Start).ToString(@"h\:mm\:ss"), Speakers.ZoneName(s.Zone), s.Percent + "%" }) { Tag = s });
+            SortScenes();
+        }
+
+        void SortScenes()
+        {
+            if (sceneCol < 0) return;
+            Func<ListViewItem, IComparable> key = i => { Speakers.Scene s = (Speakers.Scene)i.Tag; return sceneCol == 0 ? s.Start : sceneCol == 1 ? (IComparable)i.SubItems[1].Text : s.Percent; };
+            List<ListViewItem> all = sceneList.Items.Cast<ListViewItem>().ToList(); ListViewItem chosen = all.FirstOrDefault(i => i.Selected);
+            all = (sceneAsc ? all.OrderBy(key) : all.OrderByDescending(key)).ToList();
+            sceneList.BeginUpdate(); sceneList.Items.Clear(); sceneList.Items.AddRange(all.ToArray());
+            if (chosen != null) { chosen.Selected = true; chosen.Focused = true; chosen.EnsureVisible(); }
+            for (int c = 0; c < 3; c++) sceneList.Columns[c].Text = sceneList.Columns[c].Text.Split(new[] { "  " }, StringSplitOptions.None)[0] + (c != sceneCol ? "" : sceneAsc ? "  ^" : "  v");
+            sceneList.EndUpdate();
         }
 
         void PlayScene()

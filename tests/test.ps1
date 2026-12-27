@@ -96,8 +96,8 @@ function Test-Pure {
     Check ($Ca::Roots.Count -eq 1 -and $Ca::Roots[0] -eq "$Dir\old" -and ([xml][IO.File]::ReadAllText($env:MQC_CACHE)).cache.last -eq $legacy) 'old cache.xml loads in English and keeps its value'
 
     # choices survive Save and Load
-    $Ca::Lang = 'it'; $Ca::Advice = $false; $Ca::Save(); $Ca::Lang = ''; $Ca::Advice = $true; $Ca::Load()
-    Check ($Ca::Lang -eq 'it' -and $Lg::It -and -not $Ca::Advice) "language and `"don't show again`" survive Save and Load"
+    $Ca::Lang = 'it'; $Ca::Advice = $false; $Ca::InfoHeight = 320; $Ca::Save(); $Ca::Lang = ''; $Ca::Advice = $true; $Ca::InfoHeight = 150; $Ca::Load()
+    Check ($Ca::Lang -eq 'it' -and $Lg::It -and -not $Ca::Advice -and $Ca::InfoHeight -eq 320) "language, `"don't show again`" and details height survive Save and Load"
     $Ca::Lang = 'en'; $Ca::Advice = $true; $Ca::Save(); $Ca::Load()
     Check (-not $Lg::It -and $Ca::Advice) 'back to English with the advice on'
     foreach ($root in @($Ca::Roots)) { $Ca::Remove($root) }
