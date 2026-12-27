@@ -177,6 +177,7 @@ function Test-Delete {
     Check (-not (Test-Path "$d\Disc") -and (Test-Path "$d\Mixed\Other\Another.mkv") -and (Test-Path "$d\Mixed\BDMV\STREAM\00001.m2ts") -and $err.Count -eq 1) 'delete: a Blu-ray folder with other movies inside is refused'
     $open = [IO.File]::OpenRead("$d\Film.Extended.mkv"); try { Remove-Films (New-Film 'Film.Extended.mkv'), (New-Film 'Missing.mkv') } finally { $open.Close() }
     Check ((Left) -eq 'Film.Extended.ita.srt Film.Extended.mkv Filmed.srt' -and $gone.Count -eq 0 -and $err.Count -eq 2) 'delete: a movie in use stays with its subtitles, a missing one is reported'
+    Check ([MovieQualityChecker.Updater]::Package([version]'1.2.3') -eq 'https://github.com/viktorteren/movie-quality-checker/releases/download/v1.2.3/MovieQualityChecker.exe') 'update: downloads the proposed version, not the latest one'
     Check ($M::HasBin("$env:SystemDrive\x.mkv") -and -not $M::HasBin('\\server\share\x.mkv')) 'delete: Recycle Bin on the system drive, not on the network'
 }
 

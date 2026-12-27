@@ -24,7 +24,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.6.3.0")]
+[assembly: AssemblyVersion("0.6.4.0")]
 
 namespace MovieQualityChecker
 {
@@ -1401,7 +1401,14 @@ namespace MovieQualityChecker
             };
             Shown += (s, e) =>
             {
-                split.SplitterDistance = 310; right.SplitterDistance = Math.Max(300, right.Width - 300);
+                Action place = () => { split.SplitterDistance = 310; right.SplitterDistance = Math.Max(300, right.Width - 300); };
+                if (WindowState != FormWindowState.Minimized) place();
+                else   // started minimized: there is no room for the panes until the window opens
+                {
+                    EventHandler opened = null;
+                    opened = (s2, e2) => { if (WindowState == FormWindowState.Minimized) return; Resize -= opened; BeginInvoke(place); };
+                    Resize += opened;
+                }
                 CheckUpdate();
                 if (probe == null) { btnScan.Enabled = false; MessageBox.Show(this, Tools.MissingText("ffprobe", L.T("reads the audio tracks", "legge le tracce audio")), "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
                 if (start.Length > 1 || (start.Length == 1 && File.Exists(start[0]))) { AddToIndex(start); return; }
@@ -2407,13 +2414,15 @@ namespace MovieQualityChecker
             Tls();
             using (WebClient w = new WebClient()) { w.Headers["User-Agent"] = "MovieQualityChecker"; w.DownloadFile(url, file); }
         }
+        // The file of that very version: "latest" can already be a newer one, just after a release
+        public static string Package(Version v) { return URL.Replace("/latest", "/download/v" + v + "/MovieQualityChecker.exe"); }
         public static void Replace(Version v)
         {
             string exe = Assembly.GetExecutingAssembly().Location, fresh = exe + ".new", old = exe + ".old";
             Tls();
             try
             {
-                Download(URL + "/download/MovieQualityChecker.exe", fresh);
+                Download(Package(v), fresh);
                 AssemblyName n = AssemblyName.GetAssemblyName(fresh);
                 if (n.Name != "MovieQualityChecker" || Three(n.Version) != v) throw new IOException(L.T("the downloaded file is not the expected one", "il file scaricato non \u00e8 quello atteso"));
             }
