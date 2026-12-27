@@ -19,11 +19,12 @@ using System.Windows.Forms;
 using System.Xml.Linq;
 #if !LINUX
 using VB = Microsoft.VisualBasic.FileIO;
+using System.IO.Compression;
 #endif
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.5.1.0")]
+[assembly: AssemblyVersion("0.6.0.0")]
 
 namespace MovieQualityChecker
 {
@@ -75,6 +76,13 @@ namespace MovieQualityChecker
             return name;
         }
         public const string URL = "https://github.com/Aleksoid1978/MPC-BE/releases";
+        // Arguments to start a player at a given second, null if the player has no known switch
+        public static string Args(string exe, string file, int at)
+        {
+            string name = Path.GetFileNameWithoutExtension(exe ?? "").ToLowerInvariant();
+            if (name == "mpc-be64" || name == "mpc-be" || name == "mpc-hc64" || name == "mpc-hc") return Os.Quote(file) + " /start " + at * 1000L;
+            return name == "vlc" ? "--start-time=" + at + " " + Os.Quote(file) : null;
+        }
         // DialogResult: OK = play anyway, Yes = get MPC-BE, Cancel = nothing
         public static Form Dialog(string audio, string program, out CheckBox never)
         {
@@ -99,7 +107,7 @@ namespace MovieQualityChecker
     public class Track
     {
         public string Lang = ""; public bool Guessed; public bool Extra;   // Extra = commentary or audio description
-        public string Codec = "", Profile = "", Title = ""; public int Ch, Kbps; public bool Measured;   // Kbps = 0: not stated in the file; Measured: measured by us on a few points
+        public string Codec = "", Profile = "", Title = ""; public int Ch, Kbps; public bool Measured; public int Stream;   // Stream: position among the audio streams (ffmpeg 0:a:N), not cached. Kbps = 0: not stated in the file; Measured: measured by us on a few points
 
         public bool Atmos { get { return Profile.IndexOf("Atmos", StringComparison.OrdinalIgnoreCase) >= 0; } }
         public bool DtsX { get { return Profile.IndexOf("DTS:X", StringComparison.OrdinalIgnoreCase) >= 0; } }
@@ -159,13 +167,15 @@ namespace MovieQualityChecker
     public class Film
     {
         public Film Copy() { return (Film)MemberwiseClone(); }
-        public void Fill(Film k) { Tracks = k.Tracks; Video = k.Video; VideoEst = k.VideoEst; Hdr = k.Hdr; Dv = k.Dv; El = k.El; Nits = k.Nits; }
+        public void Fill(Film k) { Tracks = k.Tracks; Video = k.Video; VideoEst = k.VideoEst; Hdr = k.Hdr; Dv = k.Dv; El = k.El; Nits = k.Nits; Gaps = k.Gaps; Scenes = k.Scenes; }
         public int Video; public bool VideoEst;   // video kbps; estimated = file total minus the audio
         public string VideoLabel { get { return Video == 0 ? "-" : (VideoEst ? "~ " : "") + (Video / 1000.0).ToString("0.0") + " Mbps"; } }
         // Hdr: HDR10+, HDR10, HLG, SDR, "" = no base layer for screens without Dolby Vision; null = not read yet. Dv: Dolby Vision profile, "" = none
         public string Hdr, Dv = "";
         // El: FEL or MEL in Dolby Vision 7, "" = unknown. Nits: "peak/average/master", "" = not stated, null = never read
         public string El = "", Nits;
+        // Gaps: map of the file, null = never checked, "" = fine. Scenes: speaker test result, null = never analysed
+        public string Gaps, Scenes; public double Seconds;
         static string FEL_HELP { get { return L.T("FEL: the second layer holds extra detail and brightness. Only a few\nplayers use it; the others show the main layer, which is still\nhigh quality.", "FEL: il secondo livello contiene dettagli e luminosit\u00e0 in pi\u00f9. Lo usano\nsolo pochi lettori; gli altri mostrano il livello principale, che resta\ndi alta qualit\u00e0."); } }
         static string MEL_HELP { get { return L.T("MEL: the second layer is almost empty. Even if the player ignores it\nnothing is lost.", "MEL: il secondo livello \u00e8 quasi vuoto. Anche se il lettore lo ignora\nnon si perde nulla."); } }
         public string ElHelp { get { return El == "FEL" ? FEL_HELP : El == "MEL" ? MEL_HELP : ""; } }
@@ -295,8 +305,10 @@ namespace MovieQualityChecker
             new Group(L.T("Movies by type", "Film per tipo"), L.T("Files: from streaming (WEB)", "File: da streaming (WEB)"), f => f.Kind == "WEB"),
             new Group(L.T("Movies by type", "Film per tipo"), L.T("Files: source not stated", "File: origine non indicata"), f => f.Kind == "File"),
             new Group(L.T("Movies by type", "Film per tipo"), L.T("ISO images", "Immagini ISO"), f => f.Kind == "ISO"),
+            new Group(L.T("Speaker test", "Prova impianto"), L.T("With scenes to test the speakers", "Con scene per provare l'impianto"), f => !string.IsNullOrEmpty(f.Scenes)),
             new Group(CHECK, L.T("Atmos or DTS:X only in the name", "Il nome dice Atmos o DTS:X, ma non c'\u00e8"), f => f.NameLies),
             new Group(CHECK, L.T("Unreadable", "Non letti"), f => f.Err != null),
+            new Group(CHECK, L.T("Incomplete or damaged", "Incompleti o danneggiati"), f => !string.IsNullOrEmpty(f.Gaps)),
             new Group(AUDIO, L.T("Music in Atmos", "Musica in Atmos"), f => f.Atmos),
             new Group(AUDIO, L.T("Music in DTS:X", "Musica in DTS:X"), f => f.DtsX),
             new Group(AUDIO, L.T("Music without 3D audio", "Musica senza audio 3D"), f => f.Flat),
@@ -351,7 +363,7 @@ namespace MovieQualityChecker
         public static readonly KeyValuePair<string, int>[] DefaultColumns = "film:245 tipo:72 ita:208 eng:208 rus:208 altre:100 video:100 hdr:125 dim:82 cartella:200".Split(' ')
             .Select(c => new KeyValuePair<string, int>(c.Split(':')[0], int.Parse(c.Split(':')[1]))).ToArray();
         public static KeyValuePair<string, int>[] Columns = DefaultColumns;
-        public static readonly string[] BASE = { "film", "tipo", "altre", "video", "hdr", "dim", "cartella" };
+        public static readonly string[] BASE = { "film", "tipo", "altre", "video", "hdr", "dim", "cartella", "prova" };
         public static bool IsLang(string id) { return !BASE.Contains(id) && Regex.IsMatch(id, "^[a-z]{3}$"); }
         static void LoadColumns(XElement root)
         {
@@ -401,7 +413,18 @@ namespace MovieQualityChecker
         static readonly object saving = new object();
 
         public static Film Get(string key) { lock (map) { Film f; return map.TryGetValue(key, out f) ? f : null; } }
-        public static void Put(string key, Film f) { lock (map) map[key] = new Film { Tracks = f.Tracks, Video = f.Video, VideoEst = f.VideoEst, Hdr = f.Hdr, Dv = f.Dv, El = f.El, Nits = f.Nits }; }
+        public static void Put(string key, Film f)
+        {
+            lock (map)
+            {
+                Film old; string scenes = map.TryGetValue(key, out old) && old.Scenes != null ? old.Scenes : f.Scenes;   // an analysis can finish while a scan holds older data
+                map[key] = new Film { Tracks = f.Tracks, Video = f.Video, VideoEst = f.VideoEst, Hdr = f.Hdr, Dv = f.Dv, El = f.El, Nits = f.Nits, Gaps = f.Gaps, Scenes = scenes };
+            }
+        }
+        public static void SetScenes(string key, string scenes) { lock (map) { Film f; if (map.TryGetValue(key, out f)) f.Scenes = scenes; } }
+        public static bool AnyScenes() { lock (map) return map.Values.Any(f => f.Scenes != null); }
+        // Folder of the index, where downloaded tools go too
+        public static string Dir { get { return Path.GetDirectoryName(Path.GetFullPath(FILE)); } }
 
         public static void Load()
         {
@@ -426,7 +449,7 @@ namespace MovieQualityChecker
                     Seen.Add(new Film { FullPath = p, Name = Path.GetFileName(p), Key = (string)e.Attribute("k"), Size = (long)e.Attribute("s"), IsDisc = disc, IsAudio = !disc && !Scanner.IsVideo(p) });
                 }
                 foreach (XElement f in r.Elements("f"))
-                    map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("h"), Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Tracks = f.Elements("t").Select(t => new Track {
+                    map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("h"), Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Gaps = (string)f.Attribute("gap"), Scenes = (string)f.Attribute("sc"), Tracks = f.Elements("t").Select(t => new Track {
                         Lang = Scanner.Norm((string)t.Attribute("l")), Codec = (string)t.Attribute("c"), Profile = (string)t.Attribute("p"), Title = (string)t.Attribute("n"),
                         Ch = (int)t.Attribute("ch"), Guessed = (bool)t.Attribute("g"), Extra = (bool)t.Attribute("x"), Kbps = (int?)t.Attribute("b") ?? 0, Measured = t.Attribute("m") != null }).ToList() };
             }
@@ -438,7 +461,7 @@ namespace MovieQualityChecker
             lock (saving) try
             {
                 XElement r;
-                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null,
+                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
                     e.Value.Tracks.Select(t => new XElement("t", new XAttribute("l", t.Lang), new XAttribute("c", t.Codec), new XAttribute("p", t.Profile), new XAttribute("n", t.Title),
                         new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null)))));
                 Directory.CreateDirectory(Path.GetDirectoryName(FILE));
@@ -454,19 +477,13 @@ namespace MovieQualityChecker
     {
         public static volatile bool Cancel; public static volatile string Current = "";
         public static int Done, Total, Fresh;
+        public static string Player = "mpc-be64";   // files are not checked while this process runs; the tests change it
         static readonly HashSet<string> EXT = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mkv", ".mp4", ".m4v", ".avi", ".m2ts", ".ts", ".mov", ".wmv", ".webm", ".mpg", ".iso" };
         // Only audio formats that can carry Atmos or DTS:X (no mp3, flac, ogg...)
         static readonly HashSet<string> AUDIO = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mka", ".m4a", ".eac3", ".ec3", ".ac3", ".ddp", ".thd", ".truehd", ".mlp", ".dts", ".dtshd", ".dtsma" };
         static readonly HashSet<string> SKIP = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "$RECYCLE.BIN", "#recycle", "@eaDir", "System Volume Information" };
 
-        public static string FindProbe(string scriptDir)
-        {
-            foreach (string d in new string[] { scriptDir }.Concat((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)))
-            {
-                try { string p = Path.Combine(d.Trim().Trim('"'), Os.Win ? "ffprobe.exe" : "ffprobe"); if (File.Exists(p)) return p; } catch { }
-            }
-            return null;
-        }
+        public static string FindProbe(string scriptDir) { return Tools.Find("ffprobe", scriptDir); }
 
         public static bool IsVideo(string path) { return EXT.Contains(Path.GetExtension(path)); }
 
@@ -532,16 +549,24 @@ namespace MovieQualityChecker
                 if (force || f.Tracks.Count == 0 || f.Video < 0 || (f.Hdr == null && !f.IsAudio))
                 {
                     Current = f.Name;
-                    f.Tracks = new List<Track>(); f.Video = 0; f.Hdr = null; f.Dv = ""; f.El = ""; f.Nits = null;
+                    f.Tracks = new List<Track>(); f.Video = 0; f.Hdr = null; f.Dv = ""; f.El = ""; f.Nits = null; f.Gaps = null;
                     try { Read(f, probe, force); } catch (Exception ex) { f.Err = ex.Message; }
                     if (f.Err == null && f.Key != null) Cache.Put(f.Key, f);
-                    else { Film k = f.Key == null ? null : Cache.Get(f.Key); if (k != null) { if (my == turn) Failed = f.Name + ": " + f.Err; f.Fill(k); f.Err = null; } }   // re-read failed: what was known stays
+                    else { Film k = f.Key == null ? null : Cache.Get(f.Key); if (k != null) { if (my == turn) Failed = f.Name + ": " + f.Err; f.Fill(k); f.Err = null; f.Gaps = null; } }   // re-read failed: what was known stays, the file is checked again
                     if (my == turn && Interlocked.Increment(ref Fresh) % 10 == 0) Cache.Save();   // closing halfway does not restart from scratch
                 }
                 else if (f.Err == null && f.Nits == null && f.Hdr != null && f.Hdr.StartsWith("HDR10"))
                 {
                     Current = f.Name;
                     try { ReadFrame(f, probe); if (f.Key != null) Cache.Put(f.Key, f); } catch { }   // the old data stays, retried next time
+                }
+                // Looks for holes and missing ends; not while a movie is playing, next time
+                if (f.IsAudio) f.Gaps = "";
+                else if (f.Gaps == null && f.Probe != null && !stop() && Process.GetProcessesByName(Player).Length == 0)
+                {
+                    Current = f.Name;
+                    f.Gaps = Integrity.Check(f.Probe, stop);
+                    if (f.Gaps != null && f.Err == null && f.Key != null) Cache.Put(f.Key, f);
                 }
                 if (my == turn) Interlocked.Increment(ref Done);
             });
@@ -586,14 +611,23 @@ namespace MovieQualityChecker
             catch (Exception ex) { if (IsGone(d.FullName)) return; if (!stop()) Missing.Add(d.FullName); films.Add(new Film { FullPath = d.FullName, Name = d.Name, IsDisc = true, Err = L.T("Cannot read folder: ", "Cartella non leggibile: ") + ex.Message }); }
         }
 
-        static void Read(Film f, string probe, bool measure)
+        // File to decode: for a Blu-ray folder the main stream
+        public static string Media(Film f)
+        {
+            if (f.Probe != null || !f.IsDisc) return f.Probe ?? f.FullPath;
+            try { return new DirectoryInfo(Path.Combine(f.FullPath, "BDMV", "STREAM")).GetFiles("*.m2ts").OrderByDescending(x => x.Length).Select(x => x.FullName).FirstOrDefault() ?? f.FullPath; }
+            catch { return f.FullPath; }
+        }
+
+        public static void Read(Film f, string probe, bool measure)
         {
             if (f.Err != null) return;
             if (f.Name.EndsWith(".iso", StringComparison.OrdinalIgnoreCase)) { f.Err = L.T("ISO disc image: mount it (double click) and scan the drive", "Immagine disco ISO: montala (doppio clic) e analizza l'unit\u00e0"); return; }
             string err, xml = RunProbe(probe, "-show_entries format=bit_rate,duration:stream=index,id,codec_type,codec_name,profile,channels,bit_rate,color_transfer,pix_fmt:stream_tags=language,title,BPS,BPS-eng:stream_disposition=comment,visual_impaired,attached_pic:stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id", f, out err);
             if (xml == null) { f.Err = err; return; }
             XElement top = XDocument.Parse(xml).Root, streams = top.Element("streams");
-            int total = Kbps(top.Element("format")), video = 0;
+            int total = Kbps(top.Element("format")), video = 0, audios = 0;
+            if (top.Element("format") != null) double.TryParse((string)top.Element("format").Attribute("duration"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out f.Seconds);
             Dictionary<int, string> discLang = f.IsDisc ? DiscLanguages(f.Probe) : null;
             HashSet<string> ids = new HashSet<string>(); Dictionary<string, Track> silent = new Dictionary<string, Track>();   // silent: tracks without a stated bitrate
             foreach (XElement s in streams == null ? Enumerable.Empty<XElement>() : streams.Elements("stream"))
@@ -608,7 +642,8 @@ namespace MovieQualityChecker
                     if (f.Hdr == null) ReadHdr(f, probe, s, f.IsDisc && streams.Elements("stream").Any(x => (string)x.Attribute("id") == "0x1015"));
                 }
                 if (type != "audio") continue;
-                Track t = new Track { Codec = (string)s.Attribute("codec_name") ?? "?", Profile = (string)s.Attribute("profile") ?? "", Ch = (int?)s.Attribute("channels") ?? 0 };
+                int nth = audios++;
+                Track t = new Track { Codec = (string)s.Attribute("codec_name") ?? "?", Profile = (string)s.Attribute("profile") ?? "", Ch = (int?)s.Attribute("channels") ?? 0, Stream = nth };
                 t.Kbps = t.Lossless ? (stat > 0 ? stat : declared) : (declared > 0 ? declared : stat);
                 string id = (string)s.Attribute("id");
                 if (f.IsDisc && id != null && !ids.Add(id)) continue;   // AC3 core inside the same TrueHD track
@@ -655,7 +690,7 @@ namespace MovieQualityChecker
             foreach (KeyValuePair<string, double[]> e in sum) if (e.Value[2] > 0.5) { silent[e.Key].Kbps = (int)Math.Round(e.Value[3] * 8 / e.Value[2] / 1000); silent[e.Key].Measured = true; }
         }
 
-        static string RunProbe(string probe, string args, Film f, out string err)
+        public static string RunProbe(string probe, string args, Film f, out string err)
         {
             ProcessStartInfo si = new ProcessStartInfo(probe, "-v error " + args + " -of xml " + Os.Quote(f.Probe));
             si.UseShellExecute = false; si.CreateNoWindow = true; si.RedirectStandardOutput = true; si.RedirectStandardError = true;
@@ -784,14 +819,372 @@ namespace MovieQualityChecker
             Func<string, string> q = s => "\"" + (s ?? "").Replace("\"", "\"\"") + "\"";
             Func<Track, string> l = t => t == null ? "" : t.Label;
             StringBuilder sb = new StringBuilder(L.T("Lists;Movie;Type;Italian;English;Russian;Other languages;Video Mbps;HDR;GB;Path;Error;Peak nit\r\n", "Elenchi;Film;Tipo;Italiano;Inglese;Russo;Altre lingue;Video Mbps;HDR;GB;Percorso;Errore;Picco nit\r\n"));
+            sb.Insert(sb.Length - 2, L.T(";Missing %", ";Manca %"));
             foreach (Film f in films)
                 sb.AppendLine(string.Join(";", new string[] {
                     string.Join(" + ", Group.All.Where(g => g.Section != null && g.Match(f)).Select(g => g.Name).ToArray()), f.Name, f.Kind,
-                    l(f.Best("ita")), l(f.Best("eng")), l(f.Best("rus")), f.Others, f.Video > 0 ? (f.Video / 1000.0).ToString("0.0") : "", f.IsAudio || f.Err != null ? "" : f.HdrLabel, (f.Size / 1073741824.0).ToString("0.0"), f.FullPath, f.Err, f.PeakNits > 0 ? f.PeakNits.ToString() : "" }.Select(q).ToArray()));
+                    l(f.Best("ita")), l(f.Best("eng")), l(f.Best("rus")), f.Others, f.Video > 0 ? (f.Video / 1000.0).ToString("0.0") : "", f.IsAudio || f.Err != null ? "" : f.HdrLabel, (f.Size / 1073741824.0).ToString("0.0"), f.FullPath, f.Err, f.PeakNits > 0 ? f.PeakNits.ToString() : "", string.IsNullOrEmpty(f.Gaps) ? "" : Integrity.Percent(f.Gaps).ToString() }.Select(q).ToArray()));
             File.WriteAllText(file, sb.ToString(), new UTF8Encoding(true));
         }
     }
 
+    public static class Integrity
+    {
+        const int BLOCK = 65536, SAMPLES = 64, CELLS = 50;
+        public static int Percent(string map) { return map.Count(c => c != '#') * 100 / CELLS; }
+
+        // Map of the file: '#' data, '.' zeros, 'x' missing at the end. "" = nothing wrong, null = not checked
+        public static string Check(string path, Func<bool> stop, long smallest = 20L << 20)
+        {
+            try
+            {
+                using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, BLOCK, FileOptions.RandomAccess))
+                {
+                    long len = f.Length;
+                    if (len < smallest || len < BLOCK) return "";
+                    byte[] buffer = new byte[BLOCK];
+                    Func<long, bool> empty = at =>
+                    {
+                        if (at < 0 || at + BLOCK > len) return false;
+                        f.Position = at; int n = 0, k;
+                        while (n < BLOCK && (k = f.Read(buffer, n, BLOCK - n)) > 0) n += k;
+                        if (n < BLOCK) throw new IOException();
+                        return buffer.All(b => b == 0);
+                    };
+                    long[] where = Enumerable.Range(0, SAMPLES).Select(i => (len - BLOCK) * i / (SAMPLES - 1)).ToArray();
+                    bool[] hole = new bool[SAMPLES];
+                    for (int i = 0; i < SAMPLES; i++) { if (stop != null && stop()) return null; hole[i] = empty(where[i]); }
+                    long declared = Declared(f, len, Path.GetExtension(path).ToLowerInvariant()), whole = Math.Max(len, declared);
+                    char[] map = new string('#', CELLS).ToCharArray();
+                    for (int i = 0; i < SAMPLES; i++)
+                        // one stray block of zeros is not a hole
+                        if (hole[i] && ((i > 0 && hole[i - 1]) || (i < SAMPLES - 1 && hole[i + 1]) || empty(where[i] - (1 << 20)) || empty(where[i] + (1 << 20))))
+                            map[(where[i] + BLOCK / 2) * CELLS / whole] = '.';
+                    if (declared > len)
+                    {
+                        for (int c = 0; c < CELLS; c++) if ((c * 2 + 1) * whole / (CELLS * 2) >= len) map[c] = 'x';
+                        map[CELLS - 1] = 'x';
+                    }
+                    string result = new string(map);
+                    return Percent(result) == 0 ? "" : result;
+                }
+            }
+            catch { return null; }
+        }
+
+        // Length the container says the file has, 0 = unknown
+        static long Declared(Stream f, long len, string ext)
+        {
+            try
+            {
+                f.Position = 0;
+                if (ext == ".mkv" || ext == ".webm")
+                {
+                    for (int i = 0; i < 8; i++)
+                    {
+                        long id = Vint(f, true), size = Vint(f, false);
+                        if (i == 0 && id != 0x1A45DFA3) return 0;
+                        if (id == 0x18538067) return size < 0 ? 0 : f.Position + size;   // Segment
+                        if (size < 0) return 0;
+                        f.Position += size;
+                    }
+                }
+                else if (ext == ".mp4" || ext == ".m4v" || ext == ".mov")
+                {
+                    byte[] h = new byte[8];
+                    for (long pos = 0; pos + 8 <= len; )
+                    {
+                        f.Position = pos;
+                        if (f.Read(h, 0, 8) != 8) return 0;
+                        long size = Big(h, 0, 4);
+                        // trailing garbage is not a box
+                        if (!"ftyp moov mdat moof free skip wide meta mfra uuid styp sidx pdin udta junk pnot".Split(' ').Contains(Encoding.ASCII.GetString(h, 4, 4))) return 0;
+                        if (size == 1) { if (f.Read(h, 0, 8) != 8) return 0; size = Big(h, 0, 8); }
+                        if (size < 8) return 0;
+                        if (pos + size > len) return pos + size;
+                        pos += size;
+                    }
+                }
+            }
+            catch { }
+            return 0;
+        }
+        static long Big(byte[] b, int at, int n) { long v = 0; for (int i = 0; i < n; i++) v = v << 8 | b[at + i]; return v; }
+        // EBML variable length number; -1 = unknown size (all ones)
+        static long Vint(Stream f, bool keepMarker)
+        {
+            int first = f.ReadByte(), n = 1, mask = 0x80;
+            if (first <= 0) throw new IOException();
+            while ((first & mask) == 0) { mask >>= 1; n++; }
+            long v = keepMarker ? first : first & (mask - 1);
+            bool ones = (first & (mask - 1)) == mask - 1;
+            for (int i = 1; i < n; i++) { int b = f.ReadByte(); if (b < 0) throw new IOException(); v = v << 8 | (uint)b; ones &= b == 255; }
+            return !keepMarker && ones ? -1 : v;
+        }
+    }
+
+    public static class Tools
+    {
+        // Next to the program, in the index folder, in PATH
+        public static string Find(string name, string near)
+        {
+            foreach (string d in new string[] { near, Cache.Dir }.Concat((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)))
+            {
+                try { string p = Path.Combine(d.Trim().Trim('"'), Os.Win ? name + ".exe" : name); if (File.Exists(p)) return p; } catch { }
+            }
+            return null;
+        }
+        public static string MissingText(string tool, string what)
+        {
+            return string.Format(L.T("{0}, which {1}, is missing.\n\nInstall it from a terminal with:\n{2}\n\nor copy {3} into the Movie quality checker folder, then reopen the program.", "Manca {0}, che {1}.\n\nInstallalo da un terminale con:\n{2}\n\noppure copia {3} nella cartella di Movie quality checker, poi riapri il programma."),
+                tool, what, Os.Win ? "winget install Gyan.FFmpeg" : "sudo apt install ffmpeg", Os.Win ? tool + ".exe" : tool);
+        }
+#if !LINUX
+        const string TRUEHDD = "https://github.com/truehdd/truehdd/releases/download/0.8.0/truehdd-0.8.0-x86_64-pc-windows-msvc.zip";
+        const string TRUEHDD_SHA256 = "07ff8107ea7c7ebada13665cd01f13a9ae163e8e57fc36be56c25bb52451b404";
+        public static string DownloadTrueHdd()
+        {
+            string zip = Path.GetTempFileName();
+            try
+            {
+                Updater.Download(TRUEHDD, zip);
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (FileStream s = File.OpenRead(zip))
+                    if (BitConverter.ToString(sha.ComputeHash(s)).Replace("-", "").ToLowerInvariant() != TRUEHDD_SHA256) throw new IOException(L.T("the downloaded file is not the expected one", "il file scaricato non \u00e8 quello atteso"));
+                Directory.CreateDirectory(Cache.Dir);
+                using (ZipArchive z = ZipFile.OpenRead(zip))
+                    foreach (string name in new string[] { "LICENSE", "NOTICE", "truehdd.exe" }) z.Entries.First(e => e.Name == name).ExtractToFile(Path.Combine(Cache.Dir, name), true);
+                return Path.Combine(Cache.Dir, "truehdd.exe");
+            }
+            finally { File.Delete(zip); }
+        }
+#endif
+    }
+
+    // Finds the scenes of a movie that use the height, rear and side speakers
+    public static class Speakers
+    {
+        // percent of the movie in which a zone is used, for ratings 2, 3, 4 and 5
+        public static double[] THRESHOLDS = { 2, 8, 16, 30 };
+        public static long MinFree = 10L << 30;   // free space needed to split a TrueHD track
+        const string PREFIX = "MovieQualityChecker-";
+
+        // Sound per second: energy of each zone; Up and All only when the height is known
+        public class Sound { public double[] Front, Sides, Rear, Up, All; public string Note = ""; }
+        public class Scene { public char Zone; public int Start, Percent; public double Score; }
+
+        public static Track Pick(IEnumerable<Track> tracks)
+        {
+            return tracks.Where(t => !t.Extra && t.Ch >= 6).OrderByDescending(t => t.Atmos && t.Codec == "truehd").ThenByDescending(t => t.Is3D).ThenByDescending(t => t.Ch).ThenByDescending(t => t.Lang == L.T("eng", "ita")).ThenByDescending(t => t.Rank).FirstOrDefault();
+        }
+
+        static double Db(double e) { return e > 0 ? 10 * Math.Log10(e) : -200; }
+
+        // Result as "h4 r3 s5|h1911:44 r2002:31": ratings, then zone, start second and percent of each scene
+        public static string Rate(double[] front, double[] sides, double[] rear, double[] up, double[] all)
+        {
+            int n = front.Length;
+            double[] total = Enumerable.Range(0, n).Select(i => front[i] + (sides == null ? 0 : sides[i]) + (rear == null ? 0 : rear[i])).ToArray();
+            var zones = new List<Tuple<char, double[], double[]>>();
+            bool height = up != null && all.Any(a => a > 0);
+            if (height) zones.Add(Tuple.Create('h', up, all));
+            if (rear != null) zones.Add(Tuple.Create('r', rear, total));
+            if (sides != null) zones.Add(Tuple.Create('s', sides, total));
+            List<string> ratings = new List<string>(); List<Scene> found = new List<Scene>();
+            foreach (var z in zones)
+            {
+                double[] e = z.Item2, of = z.Item3;
+                int heard = 0, active = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    if (Db(total[i]) <= -60 || of[i] <= 0) continue;
+                    heard++; if (e[i] / of[i] >= 0.10 && Db(e[i]) > -50) active++;
+                }
+                double pct = heard == 0 ? 0 : 100.0 * active / heard;
+                ratings.Add(z.Item1.ToString() + (1 + THRESHOLDS.Count(x => pct >= x)));
+                for (int start = 0; start == 0 || start + 10 <= n; start += 5)
+                {
+                    double score = 0, zone = 0, sum = 0;
+                    for (int i = start; i < Math.Min(n, start + 10); i++)
+                    {
+                        if (of[i] <= 0) continue;
+                        score += e[i] / of[i] * Math.Max(0, Math.Min(1, (Db(e[i]) + 55) / 25));
+                        zone += e[i]; sum += of[i];
+                    }
+                    if (score / 10 >= 0.05) found.Add(new Scene { Zone = z.Item1, Start = start, Score = score / 10, Percent = (int)Math.Round(100 * zone / sum) });
+                }
+            }
+            // how many scenes of each zone, and at least a minute between two of the same zone
+            Dictionary<char, int> left = new Dictionary<char, int>();
+            if (height) { left['h'] = 4; left['r'] = 3; left['s'] = rear != null ? 3 : 6; }
+            else { left['r'] = 5; left['s'] = rear != null ? 5 : 10; }
+            List<Scene> chosen = new List<Scene>();
+            foreach (Scene s in found.OrderByDescending(x => x.Score))
+                if (left[s.Zone] > 0 && chosen.All(c => c.Zone != s.Zone || Math.Abs(c.Start - s.Start) >= 60)) { chosen.Add(s); left[s.Zone]--; }
+            return string.Join(" ", ratings.ToArray()) + "|" + string.Join(" ", chosen.OrderBy(s => "hrs".IndexOf(s.Zone)).ThenByDescending(s => s.Score).Select(s => s.Zone.ToString() + s.Start + ":" + s.Percent).ToArray());
+        }
+
+        static IEnumerable<Match> Ratings(string result) { return Regex.Matches((result ?? "").Split('|')[0], @"\b([hrs])([1-5])\b").Cast<Match>(); }
+        public static List<Scene> Scenes(string result)
+        {
+            return Regex.Matches((result ?? "").Split('|').Last(), @"([hrs])(\d+):(\d+)").Cast<Match>().Select(m => new Scene { Zone = m.Groups[1].Value[0], Start = int.Parse(m.Groups[2].Value), Percent = int.Parse(m.Groups[3].Value) }).ToList();
+        }
+        public static string ZoneName(char z) { return z == 'h' ? L.T("Height", "Alto") : z == 'r' ? L.T("Rear", "Dietro") : L.T("Sides", "Lati"); }
+        public static string Summary(string result) { return string.Join("  ", Ratings(result).Select(m => ZoneName(m.Groups[1].Value[0]) + " " + m.Groups[2].Value).ToArray()); }
+        public static int Points(string result) { return Ratings(result).Sum(m => int.Parse(m.Groups[2].Value)); }
+
+        // ---- reading the sound with ffmpeg and truehdd
+        public static volatile bool Cancel;
+        static readonly List<Process> children = new List<Process>();
+        public static void Stop()
+        {
+            Cancel = true;
+            lock (children) foreach (Process p in children) try { p.Kill(); } catch { }
+        }
+
+        static int Run(string exe, string args, Action<string> line, out string error)
+        {
+            if (Cancel) throw new OperationCanceledException();
+            ProcessStartInfo si = new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            string last = "";
+            using (Process p = new Process { StartInfo = si })
+            {
+                p.ErrorDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) last = e.Data; };
+                p.Start();
+                lock (children) children.Add(p);
+                try
+                {
+                    try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+                    if (Cancel) try { p.Kill(); } catch { }
+                    p.BeginErrorReadLine();
+                    string l; while ((l = p.StandardOutput.ReadLine()) != null) if (line != null) line(l);
+                    p.WaitForExit();
+                    if (Cancel) throw new OperationCanceledException();
+                    error = last;
+                    return p.ExitCode;
+                }
+                finally
+                {
+                    lock (children) children.Remove(p);
+                    try { if (!p.HasExited) p.Kill(); } catch { }
+                }
+            }
+        }
+
+        // Energy of every channel, one array for each second
+        static List<double[]> Levels(string ffmpeg, string file, int stream, string more, Action<double> at)
+        {
+            System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
+            List<double[]> seconds = new List<double[]>(); List<double> now = new List<double>();
+            Action flush = () => { if (now.Count > 0) seconds.Add(now.ToArray()); now.Clear(); };
+            string error;
+            int code = Run(ffmpeg, "-v error -nostdin -i " + Os.Quote(file) + " -map 0:a:" + stream + " -af aresample=48000,asetnsamples=48000,astats=metadata=1:reset=1:measure_overall=none:measure_perchannel=RMS_level,ametadata=print:file=- -f null -" + more, l =>
+            {
+                if (l.StartsWith("frame:"))
+                {
+                    flush();
+                    int i = l.IndexOf("pts_time:"); double time;
+                    if (at != null && i >= 0 && double.TryParse(l.Substring(i + 9).Trim(), System.Globalization.NumberStyles.Float, inv, out time)) at(time);
+                }
+                else if (l.StartsWith("lavfi.astats."))
+                {
+                    double db; bool ok = double.TryParse(l.Substring(l.IndexOf('=') + 1), System.Globalization.NumberStyles.Float, inv, out db);
+                    now.Add(ok && !double.IsNaN(db) ? Math.Pow(10, db / 10) : 0);
+                }
+            }, out error);
+            flush();
+            // warnings on stderr alone are not a failure
+            if (code != 0 || seconds.Count == 0) throw new IOException(code != 0 && error != "" ? error : L.T("no sound could be read", "non riesco a leggere l'audio"));
+            return seconds;
+        }
+
+        // Height of the objects: channel k of the decoded audio is the k-th object ID of the metadata
+        public static void Heights(IEnumerable<string> metadata, List<double[]> channels, double offset, double[] up, double[] all)
+        {
+            var events = new SortedDictionary<int, List<KeyValuePair<long, double>>>();
+            int id = -1; long at = 0;
+            foreach (string raw in metadata)
+            {
+                string l = raw.Trim();
+                if (l.StartsWith("- ID:")) { id = int.Parse(l.Substring(5)); if (!events.ContainsKey(id)) events[id] = new List<KeyValuePair<long, double>>(); }
+                else if (l.StartsWith("samplePos:")) at = long.Parse(l.Substring(10));
+                else if (l.StartsWith("pos:") && id >= 0)
+                {
+                    string[] x = l.Substring(4).Trim(' ', '[', ']').Split(',');
+                    events[id].Add(new KeyValuePair<long, double>(at, double.Parse(x[2], System.Globalization.CultureInfo.InvariantCulture)));
+                }
+            }
+            int[] ids = events.Keys.ToArray(), next = new int[ids.Length];
+            double[] z = new double[ids.Length];
+            for (int t = 0; t < channels.Count; t++)
+            {
+                int second = (int)Math.Floor(offset + t + 0.5);
+                if (second >= all.Length) break;
+                for (int k = 0; k < ids.Length && k < channels[t].Length; k++)
+                {
+                    List<KeyValuePair<long, double>> e = events[ids[k]];
+                    while (next[k] < e.Count && e[next[k]].Key < (t + 1) * 48000L) z[k] = e[next[k]++].Value;
+                    if (ids[k] == 3) continue;   // LFE
+                    // 8 and 9 are the height beds, the other beds are on the floor
+                    double weight = ids[k] == 8 || ids[k] == 9 ? 1 : ids[k] < 10 ? 0 : Math.Max(0, Math.Min(1, z[k]));
+                    up[second] += channels[t][k] * weight; all[second] += channels[t][k];
+                }
+            }
+        }
+
+        static double Duration(string probe, string file)
+        {
+            string err, xml = Scanner.RunProbe(probe, "-show_entries format=duration", new Film { Probe = file }, out err);
+            return double.Parse((string)XDocument.Parse(xml).Root.Element("format").Attribute("duration"), System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        // objects: the track is TrueHD Atmos, its height can be read with truehdd
+        public static Sound Measure(string ffmpeg, string probe, string truehdd, string file, int stream, bool objects, double duration, Action<int> percent)
+        {
+            Sound r = new Sound();
+            bool height = objects && truehdd != null;
+            if (objects && !height) r.Note = "nt";
+            string temp = Path.GetTempPath(), dir = Path.Combine(temp, PREFIX + Guid.NewGuid().ToString("N"));
+            try { foreach (string old in Directory.GetDirectories(temp, PREFIX + "*")) if (Directory.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddDays(-1)) try { Directory.Delete(old, true); } catch { } } catch { }
+            if (height) try { if (new DriveInfo(Path.GetPathRoot(temp)).AvailableFreeSpace < MinFree) { height = false; r.Note = "nd"; } } catch { }
+            try
+            {
+                Directory.CreateDirectory(dir);
+                string split = height ? " -map 0:a:" + stream + " -c copy -f segment -segment_time 120 -segment_format truehd " + Os.Quote(Path.Combine(dir, "%04d.thd")) : "";
+                int share = height ? 50 : 100;
+                List<double[]> bed = Levels(ffmpeg, file, stream, split, at => { if (percent != null && duration > 0) percent((int)Math.Max(0, Math.Min(share, at * share / duration))); });
+                int n = bed.Count, channels = bed.Max(c => c.Length);
+                // FL FR FC LFE, then 8 channels: BL BR SL SR; 7: BC SL SR; 6: the two surrounds
+                int[] sides = channels >= 8 ? new int[] { 6, 7 } : channels == 7 ? new int[] { 5, 6 } : new int[] { 4, 5 };
+                int[] rear = channels >= 8 ? new int[] { 4, 5 } : channels == 7 ? new int[] { 4 } : null;
+                Func<int[], double[]> zone = ids => ids == null ? null : bed.Select(c => ids.Where(i => i < c.Length).Sum(i => c[i])).ToArray();
+                r.Front = zone(new int[] { 0, 1, 2 }); r.Sides = zone(sides); r.Rear = zone(rear);
+                if (!height) return r;
+
+                double[] up = new double[n], all = new double[n]; double offset = 0;
+                string[] parts = Directory.GetFiles(dir, "*.thd").OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    string o = Path.Combine(dir, "o"), audio = o + ".atmos.audio", metadata = o + ".atmos.metadata", error;
+                    double length = 120;   // used only if the part cannot be decoded
+                    try
+                    {
+                        if (Run(truehdd, "decode " + Os.Quote(parts[i]) + " --output-path " + Os.Quote(o) + " --loglevel off", null, out error) != 0) throw new IOException(error);
+                        length = Duration(probe, audio);
+                        Heights(File.ReadLines(metadata), Levels(ffmpeg, audio, 0, "", null), offset, up, all);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch { }   // this part has no height
+                    offset += length;
+                    foreach (string x in new string[] { parts[i], audio, metadata, o + ".atmos" }) try { File.Delete(x); } catch { }
+                    if (percent != null) percent(50 + (i + 1) * 50 / parts.Length);
+                }
+                if (all.Any(a => a > 0)) { r.Up = up; r.All = all; }
+                return r;
+            }
+            finally { try { Directory.Delete(dir, true); } catch { } }
+        }
+    }
     public class MainForm : Form
     {
         static readonly string[] KINDS = { "-", "File", "WEB", "Rip", "Remux", "ISO", "Blu-ray" };   // from worst to best quality, in theory
@@ -885,6 +1278,9 @@ namespace MovieQualityChecker
             ToolStripItem drop = menu.Items.Add(L.T("Remove from the index  (only files added one by one)", "Togli dall'indice  (solo file aggiunti singolarmente)"), null, (s, e) => ForgetFiles());
             ToolStripItem again = menu.Items.Add(L.T("Read the data again  (measures missing audio bitrates)", "Rileggi i dati  (misura i bitrate audio mancanti)"), null, (s, e) => ReadAgain());
             menu.Items.Remove(again); menu.Items.Insert(2, again);
+            ToolStripItem scenes = menu.Items.Add(L.T("Find scenes to test the speakers", "Trova le scene per provare l'impianto"), null, (s, e) => FindScenes());
+            menu.Items.Remove(scenes); menu.Items.Insert(3, scenes);
+            menu.Opening += (s, e) => scenes.Enabled = !Analysing && !Busy && probe != null && Sel().Any(CanAnalyse);
             menu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem columns = new ToolStripMenuItem(L.T("Columns", "Colonne")); menu.Items.Add(columns);
             columns.DropDownItems.Add(L.T("Reset columns", "Ripristina le colonne"));   // there is always one item, so the submenu opens
@@ -941,7 +1337,20 @@ namespace MovieQualityChecker
             };
             Label lblDirs = new Label { Text = L.T("Folders", "Cartelle"), Dock = DockStyle.Top, Height = 26, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) };
             right.Dock = DockStyle.Fill; right.FixedPanel = FixedPanel.Panel2;
-            right.Panel1.Controls.Add(lv); right.Panel1.Controls.Add(lblDir); right.Panel1.Controls.Add(txtInfo); right.Panel1.Controls.Add(bottom);
+            Panel info = new Panel { Dock = DockStyle.Bottom, Height = txtInfo.Height };
+            txtInfo.Dock = DockStyle.Fill;
+            foreach (string c in new string[] { L.T("Time", "Minuto") + ":80", L.T("Where", "Dove") + ":100", L.T("From there", "Da l\u00ec") + ":90" }) sceneList.Columns.Add(c.Split(':')[0], int.Parse(c.Split(':')[1]));
+            sceneList.Font = new Font("Segoe UI", 9.5f);
+            sceneList.MouseDoubleClick += (s, e) => PlayScene();
+            sceneList.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { PlayScene(); e.Handled = true; e.SuppressKeyPress = true; } };
+            sceneList.Enter += (s, e) => AcceptButton = null;   // Enter plays the scene, it does not start a scan
+            sceneList.Leave += (s, e) => AcceptButton = btnScan;
+            tip.SetToolTip(sceneList, L.T("Double click or Enter: play from 5 seconds before", "Doppio clic o Invio: riproduci da 5 secondi prima"));
+            scenePanel.Controls.Add(sceneList); scenePanel.Controls.Add(sceneHead);
+            info.Controls.Add(txtInfo); info.Controls.Add(scenePanel);
+            info.Resize += (s, e) => scenePanel.Width = info.Width / 2;
+            soundTimer.Tick += (s, e) => { if (!Analysing) return; btnCancel.Enabled = !Speakers.Cancel; if (!Busy && analysing != null) lblStatus.Text = analysing; };
+            right.Panel1.Controls.Add(lv); right.Panel1.Controls.Add(lblDir); right.Panel1.Controls.Add(info); right.Panel1.Controls.Add(bottom);
             right.Panel2.Controls.Add(dirs); right.Panel2.Controls.Add(lblDirs);
             split.Panel2.Controls.Add(right);
             Controls.Add(split); Controls.Add(top); Controls.Add(statusBar);
@@ -954,6 +1363,8 @@ namespace MovieQualityChecker
             suggest.Click += (s, e) => { Cache.Advice = suggest.Checked; Cache.Save(); };
             ToolStripMenuItem shownColumns = new ToolStripMenuItem(L.T("Columns", "Colonne"));
             options.DropDownItems.Add(language); if (Os.Win) options.DropDownItems.Add(suggest); options.DropDownItems.Add(shownColumns);
+            options.DropDownItems.Add(new ToolStripSeparator());
+            options.DropDownItems.Add(L.T("Check for updates", "Controlla aggiornamenti"), null, (s, e) => CheckUpdate(true));
             shownColumns.DropDownItems.Add(L.T("Reset columns", "Ripristina le colonne"));   // there is always one item, so the submenu opens
             options.DropDownOpening += (s, e) => { language.Enabled = !Busy && !moving; suggest.Checked = Cache.Advice; FillColumnsMenu(shownColumns); };
             bar.Items.Add(options); Controls.Add(bar); MainMenuStrip = bar;
@@ -962,6 +1373,7 @@ namespace MovieQualityChecker
             btnScan.Click += (s, e) => StartScan();
             btnCancel.Click += (s, e) =>
             {
+                if (Analysing) { Speakers.Stop(); btnCancel.Enabled = false; return; }
                 btnCancel.Enabled = false;
                 if (!quiet) { Scanner.Cancel = true; return; }
                 StopQuiet(); foreach (Film f in films) { Film k = Cache.Get(f.Key ?? ""); if (k != null) f.Fill(k); }
@@ -979,7 +1391,7 @@ namespace MovieQualityChecker
             {
                 split.SplitterDistance = 310; right.SplitterDistance = Math.Max(300, right.Width - 300);
                 CheckUpdate();
-                if (probe == null) { btnScan.Enabled = false; MessageBox.Show(this, string.Format(L.T("ffprobe, which reads the audio tracks, is missing.\n\nInstall it from a terminal with:\n{0}\n\nor copy {1} into the Movie quality checker folder, then reopen the program.", "Manca ffprobe, che legge le tracce audio.\n\nInstallalo da un terminale con:\n{0}\n\noppure copia {1} nella cartella di Movie quality checker, poi riapri il programma."), Os.Win ? "winget install Gyan.FFmpeg" : "sudo apt install ffmpeg", Os.Win ? "ffprobe.exe" : "ffprobe"), "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                if (probe == null) { btnScan.Enabled = false; MessageBox.Show(this, Tools.MissingText("ffprobe", L.T("reads the audio tracks", "legge le tracce audio")), "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
                 if (start.Length > 1 || (start.Length == 1 && File.Exists(start[0]))) { AddToIndex(start); return; }
                 string first = start.Length > 0 ? start[0] : Cache.Roots.Count > 0 ? Cache.ALL : "";   // without arguments opens the whole index
                 if (first == Cache.ALL) StartQuiet();
@@ -987,6 +1399,8 @@ namespace MovieQualityChecker
             };
             watch.Tick += (s, e) => WatchTick(); watch.Start();
             FormClosing += (s, e) => { watch.Stop(); Scanner.Cancel = true; Cache.Save(); };
+            // the child processes end and the temporary folder is deleted before leaving
+            FormClosed += (s, e) => { Thread a = analysis; if (a != null && a.IsAlive) { Speakers.Stop(); a.Join(5000); } };
             FillRoots();
             BuildDirs(); BuildTree(); FillList();   // last: selecting a list fills the view, which must already have its columns
         }
@@ -1118,6 +1532,7 @@ namespace MovieQualityChecker
                 case "hdr": return "HDR";
                 case "dim": return L.T("Size", "Dimensione");
                 case "cartella": return L.T("Folder", "Cartella");
+                case "prova": return L.T("Speaker test", "Prova impianto");
                 case "ita": return L.T("Italian", "Italiano");
                 case "eng": return L.T("English", "Inglese");
                 case "rus": return L.T("Russian", "Russo");
@@ -1158,6 +1573,7 @@ namespace MovieQualityChecker
                 case "dim": return f.Size;
                 case "tipo": return Array.IndexOf(KINDS, f.Kind) * 10000000L + f.Video;   // best type first, then bitrate
                 case "cartella": return f.Dir.ToLowerInvariant();
+                case "prova": return string.IsNullOrEmpty(f.Scenes) ? -1 : Speakers.Points(f.Scenes);
                 default: Track best = f.Best(id); return best == null ? -1L : best.Rank;
             }
         }
@@ -1169,7 +1585,8 @@ namespace MovieQualityChecker
             Color color = lv.ForeColor;
             switch (id)
             {
-                case "film": c.Text = f.Name; if (f.NameLies) color = Color.DarkRed; break;
+                case "film": c.Text = f.Name; if (f.NameLies || !string.IsNullOrEmpty(f.Gaps)) color = Color.DarkRed; break;
+                case "prova": c.Text = string.IsNullOrEmpty(f.Scenes) ? "-" : Speakers.Summary(f.Scenes); if (c.Text == "-") color = Color.Silver; break;
                 case "altre":
                     string others = f.Describe(f.OthersBut(shown));
                     c.Text = f.Err ?? others; if (f.Err != null) color = Color.DarkRed; else if (others.Contains("Atmos")) color = Color.RoyalBlue; break;
@@ -1197,7 +1614,7 @@ namespace MovieQualityChecker
         // Columns to show now: the saved layout minus the ones this list does not need
         void ShowColumns()
         {
-            var want = Cache.Columns.Where(c => !(cur.ForAudio && (c.Key == "video" || c.Key == "hdr" || c.Key == "tipo")) && (langCols || !Cache.IsLang(c.Key))).ToList();
+            var want = Cache.Columns.Where(c => !(cur.ForAudio && (c.Key == "video" || c.Key == "hdr" || c.Key == "tipo" || c.Key == "prova")) && (langCols || !Cache.IsLang(c.Key))).ToList();
             if (lv.Columns.Cast<ColumnHeader>().Select(h => h.Name + ":" + h.Width + ":" + h.DisplayIndex).SequenceEqual(want.Select((c, i) => c.Key + ":" + (c.Value + Extra(c.Key)) + ":" + i))) return;
             laying = true; lv.Columns.Clear();
             foreach (var c in want) lv.Columns.Add(Title(c.Key), c.Value + Extra(c.Key), c.Key == "video" || c.Key == "dim" ? HorizontalAlignment.Right : HorizontalAlignment.Left).Name = c.Key;
@@ -1228,7 +1645,7 @@ namespace MovieQualityChecker
                 int at = c.FindLastIndex(x => Cache.IsLang(x.Key)); if (at < 0) at = c.FindIndex(x => x.Key == "film");
                 c.Insert(at + 1, new KeyValuePair<string, int>(id, 208));
             }
-            else c.Add(Cache.DefaultColumns.First(x => x.Key == id));
+            else c.Add(Cache.DefaultColumns.Where(x => x.Key == id).DefaultIfEmpty(new KeyValuePair<string, int>(id, 210)).First());
             Cache.Columns = c.ToArray(); Cache.Save(); Rebuild();
         }
 
@@ -1256,16 +1673,120 @@ namespace MovieQualityChecker
         DataObject DragData() { return new DataObject(DataFormats.FileDrop, Sel().Select(f => f.FullPath).ToArray()); }
         void SelectAll() { lv.BeginUpdate(); foreach (ListViewItem i in lv.Items) i.Selected = true; lv.EndUpdate(); }
         bool Busy { get { return worker != null && worker.IsAlive && !quiet; } }
+        Thread analysis; volatile string analysing;
+#if !LINUX
+        bool askedTrueHdd;
+#endif
+        bool Analysing { get { return analysis != null && analysis.IsAlive; } }
+        readonly System.Windows.Forms.Timer soundTimer = new System.Windows.Forms.Timer { Interval = 300 };
+        readonly Panel scenePanel = new Panel { Dock = DockStyle.Right, Visible = false };
+        readonly Label sceneHead = new Label { Dock = DockStyle.Top, Height = 34, AutoEllipsis = true };
+        readonly ListView sceneList = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false };
+
+        static bool CanAnalyse(Film f) { return !f.IsAudio && f.Err == null && f.Key != null && Speakers.Pick(f.Tracks) != null; }
+
+        void FindScenes()
+        {
+            if (Analysing || Busy || probe == null) return;
+            List<Film> queue = Sel().Where(CanAnalyse).Select(f => f.Copy()).ToList();
+            if (queue.Count == 0) return;
+            string here = AppDomain.CurrentDomain.BaseDirectory, ffmpeg = Tools.Find("ffmpeg", here), truehdd = Tools.Find("truehdd", here);
+            if (ffmpeg == null) { MessageBox.Show(this, Tools.MissingText("ffmpeg", L.T("decodes the sound", "decodifica l'audio")), "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            bool download = false;
+#if !LINUX
+            if (truehdd == null && !askedTrueHdd && Os.Win && Environment.Is64BitOperatingSystem && queue.Any(f => { Track t = Speakers.Pick(f.Tracks); return t.Atmos && t.Codec == "truehd"; }))
+            {
+                askedTrueHdd = true;
+                download = MessageBox.Show(this, L.T("To rate the height channels the app needs truehdd, a small free program (1.4 MB) from github.com/truehdd. Download it?", "Per valutare i canali in alto serve truehdd, un piccolo programma gratuito (1,4 MB) da github.com/truehdd. Scaricarlo?"), "Movie quality checker", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+            }
+#endif
+            Speakers.Cancel = false; analysing = null;
+            analysis = new Thread(() => Analyse(queue, ffmpeg, truehdd, download)) { IsBackground = true };
+            analysis.Start(); soundTimer.Start(); btnCancel.Enabled = true;
+        }
+
+        // Background thread, one movie at a time
+        void Analyse(List<Film> queue, string ffmpeg, string truehdd, bool download)
+        {
+            int done = 0; string failed = null; bool noSpace = false;
+#if !LINUX
+            if (download) try { truehdd = Tools.DownloadTrueHdd(); } catch { }   // without it the height is not rated
+#endif
+            for (int i = 0; i < queue.Count && !Speakers.Cancel; i++)
+            {
+                Film q = queue[i];
+                string status = string.Format(L.T("Analysing the sound {0} of {1}: {2}, ", "Analisi dell'audio {0} di {1}: {2}, "), i + 1, queue.Count, q.Name);
+                analysing = status + "0%";
+                try
+                {
+                    Film now = new Film { FullPath = q.FullPath, Name = q.Name, IsDisc = q.IsDisc, Probe = Scanner.Media(q) };
+                    Scanner.Read(now, probe, false);   // the stream numbers are not in the index
+                    Track t = Speakers.Pick(now.Tracks);
+                    if (now.Err != null || t == null) throw new IOException(now.Err ?? L.T("no track with 6 or more channels", "nessuna traccia con 6 o pi\u00f9 canali"));
+                    Speakers.Sound s = Speakers.Measure(ffmpeg, probe, truehdd, now.Probe, t.Stream, t.Atmos && t.Codec == "truehd", now.Seconds, p => analysing = status + p + "%");
+                    noSpace |= s.Note == "nd";
+                    string result = Speakers.Rate(s.Front, s.Sides, s.Rear, s.Up, s.All).Replace("|", (s.Note == "" ? "" : " " + s.Note) + "|");
+                    bool first = !Cache.AnyScenes();
+                    Cache.SetScenes(q.Key, result); Cache.Save(); done++;
+                    try { BeginInvoke(new Action(() => Analysed(q.Key, result, first))); } catch { }
+                }
+                catch (OperationCanceledException) { break; }
+                catch (Exception ex) { failed = q.Name + ": " + ex.Message; }
+            }
+            try { BeginInvoke(new Action(() => AnalysisDone(done, failed, noSpace))); } catch { }
+        }
+
+        void Analysed(string key, string result, bool first)
+        {
+            foreach (Film f in films) if (f.Key == key) f.Scenes = result;
+            if (first && Cache.Columns.All(c => c.Key != "prova")) Cache.Columns = Cache.Columns.Concat(new[] { new KeyValuePair<string, int>("prova", 210) }).ToArray();
+            Cache.Save(); Rebuild();
+        }
+
+        void AnalysisDone(int done, string failed, bool noSpace)
+        {
+            soundTimer.Stop(); analysis = null; btnCancel.Enabled = worker != null && worker.IsAlive;
+            lblStatus.Text = (Speakers.Cancel ? L.T("Sound analysis stopped. ", "Analisi dell'audio interrotta. ") : "") + L.T("Movies analysed: ", "Film analizzati: ") + done + "."
+                + (noSpace ? L.T("  Height skipped: less than 10 GB free on the temporary drive.", "  Alto non misurato: meno di 10 GB liberi sul disco temporaneo.") : "")
+                + (failed == null ? "" : L.T("  Not analysed: ", "  Non analizzato: ") + failed);
+        }
+
+        void ShowScenes(Film f)
+        {
+            bool show = f != null && !string.IsNullOrEmpty(f.Scenes);
+            scenePanel.Visible = show; txtInfo.WordWrap = show;
+            string key = show ? f.FullPath + "|" + f.Scenes : "";
+            if (key == (string)sceneList.Tag) return;
+            sceneList.Tag = key; sceneList.Items.Clear();
+            if (!show) return;
+            sceneHead.Text = Speakers.Summary(f.Scenes) + L.T("  (1 to 5)\nHow much the movie uses those speakers, not how good yours are.", "  (da 1 a 5)\nQuanto il film usa quei diffusori, non quanto sono buoni i tuoi.");
+            foreach (Speakers.Scene s in Speakers.Scenes(f.Scenes))
+                sceneList.Items.Add(new ListViewItem(new string[] { TimeSpan.FromSeconds(s.Start).ToString(@"h\:mm\:ss"), Speakers.ZoneName(s.Zone), s.Percent + "%" }) { Tag = s });
+        }
+
+        void PlayScene()
+        {
+            List<Film> s = Sel(); if (s.Count != 1 || sceneList.SelectedItems.Count != 1) return;
+            Play(s[0], Math.Max(0, ((Speakers.Scene)sceneList.SelectedItems[0].Tag).Start - 5));
+        }
 
         void UpdateSel()
         {
             List<Film> s = Sel();
+            ShowScenes(s.Count == 1 ? s[0] : null);
             btnMove.Enabled = s.Count > 0 && !Busy; btnCsv.Enabled = lv.Items.Count > 0;
             btnMove.Text = s.Count == 0 ? L.T("Move selected to...", "Sposta selezionati in...") : s.Count == 1 ? string.Format(L.T("Move this {0} to...", "Sposta il {0} in..."), Noun(1)) : string.Format(L.T("Move {0} to...", "Sposta {0} in..."), Count(s.Count));
             lblSel.Text = s.Count == 0 ? L.T("Select one or more rows (Ctrl or Shift + click).", "Seleziona una o pi\u00f9 righe (Ctrl o Maiusc + clic).") : s.Count + L.T(" selected, ", " selezionati, ") + Fmt(s.Sum(f => f.Size));
             if (s.Count != 1) { txtInfo.Text = L.T("Select a row to see all its audio tracks.", "Seleziona una riga per vedere tutte le sue tracce audio."); return; }
             StringBuilder sb = new StringBuilder(s[0].FullPath + "\r\n");
             if (s[0].Err != null) sb.AppendLine(L.T("Error: ", "Errore: ") + s[0].Err);
+            if (!string.IsNullOrEmpty(s[0].Gaps))
+                sb.AppendLine(string.Format(L.T("Incomplete: about {0}% of the file is missing or empty.  [{1}]\r\nThe download or the copy probably did not finish: get the file again.", "Incompleto: manca o \u00e8 vuoto circa il {0}% del file.  [{1}]\r\nProbabilmente il download o la copia non sono finiti: riprendi il file."), Integrity.Percent(s[0].Gaps), s[0].Gaps));
+            Track tested = string.IsNullOrEmpty(s[0].Scenes) || s[0].Scenes.StartsWith("h") ? null : Speakers.Pick(s[0].Tracks);
+            if (tested != null && tested.Is3D)
+                sb.AppendLine(s[0].Scenes.Contains(" nt|") ? L.T("Height not rated: truehdd was missing.", "Alto non valutato: mancava truehdd.")
+                    : tested.Atmos && tested.Codec == "truehd" ? L.T("Height could not be read from this file.", "Non \u00e8 stato possibile leggere l'alto da questo file.")
+                    : L.T("Height cannot be read for this audio format.", "Per questo formato audio l'alto non si pu\u00f2 leggere."));
             if (s[0].Video > 0) sb.AppendLine("  Video: " + s[0].VideoLabel + (s[0].VideoEst ? L.T("   (estimated: the file does not state it)", "   (stimato: il file non lo dichiara)") : ""));
             if (!s[0].IsAudio && s[0].Err == null && !string.IsNullOrEmpty(s[0].HdrLabel)) sb.AppendLine(L.T("  Format: ", "  Formato: ") + (s[0].Hdr == null ? L.T("not read yet", "da leggere") : s[0].HdrInfo));
             if (s[0].Err == null && s[0].ElHelp != "") sb.AppendLine("  " + s[0].ElHelp.Replace("\n", "\r\n  "));
@@ -1521,6 +2042,7 @@ namespace MovieQualityChecker
             HashSet<string> seen = new HashSet<string>(r.Where(f => f.Err != null || f.Tracks.Count > 0).Select(f => f.FullPath), StringComparer.OrdinalIgnoreCase);
             films = films.Where(f => !seen.Contains(f.FullPath) && (stop || !what.Any(w => Cache.Under(f.FullPath, w)) || Scanner.Missing.Concat(Scanner.Later).Any(m => Cache.Under(f.FullPath, m))))
                 .Concat(r.Where(f => seen.Contains(f.FullPath))).ToList();
+            foreach (Film f in films) { Film k = f.Key == null ? null : Cache.Get(f.Key); if (k != null && k.Scenes != null) f.Scenes = k.Scenes; }
             List<string> gone = Scanner.Gone.Where(g => Cache.Roots.Contains(g)).ToList();
             foreach (string g in gone.Where(Cache.FileRoots.Contains).ToList())   // renamed: the entry follows the file
             {
@@ -1557,11 +2079,20 @@ namespace MovieQualityChecker
         }
 
         // Update: without network nothing happens
-        void CheckUpdate()
+        // asked: from the menu, so it always answers
+        void CheckUpdate(bool asked = false)
         {
             ThreadPool.QueueUserWorkItem(x =>
             {
-                try { Version v = Updater.Newer(); if (v != null) BeginInvoke(new Action(() => AskUpdate(v))); } catch { }
+                string answer = null;
+                try
+                {
+                    Version v = Updater.Newer();
+                    if (v != null) BeginInvoke(new Action(() => AskUpdate(v)));
+                    else answer = string.Format(L.T("You have the latest version ({0}).", "Hai gi\u00e0 l'ultima versione ({0})."), Updater.Current);
+                }
+                catch (Exception ex) { answer = L.T("Could not check for updates: ", "Non riesco a controllare gli aggiornamenti: ") + ex.Message; }
+                if (asked && answer != null) try { BeginInvoke(new Action(() => MessageBox.Show(this, answer, "Movie quality checker"))); } catch { }   // window already closed
             });
         }
 
@@ -1592,15 +2123,28 @@ namespace MovieQualityChecker
             }
         }
 
-        void OpenFilm()
+        void OpenFilm() { List<Film> s = Sel(); if (s.Count == 1) Play(s[0], -1); }
+
+        // at: second to start from, -1 = the beginning
+        void Play(Film f, int at)
         {
-            List<Film> s = Sel(); if (s.Count != 1) return;
-            Film f = s[0];
             // MPC-BE if installed (sends original Atmos and DTS), otherwise the default program
             string mpc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"MPC-BE\mpc-be64.exe");
-            string bd = Path.Combine(s[0].FullPath, "BDMV", "index.bdmv");   // for Blu-rays open the index, which leads to the main movie
+            string bd = Path.Combine(f.FullPath, "BDMV", "index.bdmv");   // for Blu-rays open the index, which leads to the main movie
             bool mpcBe = Os.Win && File.Exists(mpc);
-            try { if (Os.Win && !Advised(f, mpcBe)) return; if (mpcBe) Process.Start(mpc, "\"" + (f.IsDisc && File.Exists(bd) ? bd : f.FullPath) + "\""); else Process.Start(f.FullPath); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Movie quality checker"); }
+            try
+            {
+                if (Os.Win && !Advised(f, mpcBe)) return;
+                if (at >= 0)
+                {
+                    // seeking needs the stream itself, not the disc index
+                    string media = Scanner.Media(f), exe = mpcBe ? mpc : Os.Win ? Players.DefaultExe(media) : "", args = Players.Args(exe, media, at);
+                    if (args != null) Process.Start(exe, args); else Process.Start(f.FullPath);
+                }
+                else if (mpcBe) Process.Start(mpc, "\"" + (f.IsDisc && File.Exists(bd) ? bd : f.FullPath) + "\"");
+                else Process.Start(f.FullPath);
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Movie quality checker"); }
         }
         static bool advised;   // once per run
         // false = do not open the movie
@@ -1737,13 +2281,18 @@ namespace MovieQualityChecker
             }
         }
 
+        public static void Download(string url, string file)
+        {
+            Tls();
+            using (WebClient w = new WebClient()) { w.Headers["User-Agent"] = "MovieQualityChecker"; w.DownloadFile(url, file); }
+        }
         public static void Replace(Version v)
         {
             string exe = Assembly.GetExecutingAssembly().Location, fresh = exe + ".new", old = exe + ".old";
             Tls();
             try
             {
-                using (WebClient w = new WebClient()) { w.Headers["User-Agent"] = "MovieQualityChecker"; w.DownloadFile(URL + "/download/MovieQualityChecker.exe", fresh); }
+                Download(URL + "/download/MovieQualityChecker.exe", fresh);
                 AssemblyName n = AssemblyName.GetAssemblyName(fresh);
                 if (n.Name != "MovieQualityChecker" || Three(n.Version) != v) throw new IOException(L.T("the downloaded file is not the expected one", "il file scaricato non \u00e8 quello atteso"));
             }

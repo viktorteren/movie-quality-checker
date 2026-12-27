@@ -1,5 +1,6 @@
-﻿# Tests without showing the window: powershell -STA -File tests\test.ps1 [-Exe path] [-Part 1|2]
-# Part 1: pure checks, language, player advice, drive off and on. Part 2: index watching and reopening. No -Part runs both.
+﻿# Tests without showing the window: powershell -STA -File tests\test.ps1 [-Exe path] [-Part 1|2|3]
+# Part 1: pure checks, language, player advice, drive off and on. Part 2: index watching and reopening.
+# Part 3: incomplete files and speaker test scenes. No -Part runs all.
 # Needs ffmpeg and ffprobe in PATH. Exits with 1 if a case fails. -Dir is only for the second process (app reopened).
 param([string]$Exe = "$PSScriptRoot\..\dist\MovieQualityChecker.exe", [int]$Part = 0, [string]$Dir)
 $ErrorActionPreference = 'Stop'
@@ -8,7 +9,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 if (-not $Dir -and $Part -eq 0) {
     $failed = 0
-    foreach ($n in 1, 2) { powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath -Exe $Exe -Part $n; $failed += $LASTEXITCODE }
+    foreach ($n in 1, 2, 3) { powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath -Exe $Exe -Part $n; $failed += $LASTEXITCODE }
     if ($failed) { Write-Host "$failed cases failed"; exit 1 }
     Write-Host 'All PASS'
     exit 0
@@ -203,8 +204,114 @@ function Test-Watch {
     $script:fail += $LASTEXITCODE
 }
 
+function Copy-Damaged($from, $to, [scriptblock]$damage) {
+    Copy-Item $from $to
+    $s = New-Object IO.FileStream($to, 'Open', 'ReadWrite')
+    try { & $damage $s } finally { $s.Close() }
+}
+function Set-Zeros($s, $at, $count) { $s.Position = $at; $s.Write((New-Object byte[] $count), 0, $count) }
+
+function Test-Gaps {
+    $I = [MovieQualityChecker.Integrity]
+    $d = (New-Item -ItemType Directory "$Dir\gaps").FullName; $src = (New-Item -ItemType Directory "$Dir\src").FullName
+    ffmpeg -v error -y -f lavfi -i testsrc=size=320x240:rate=10 -f lavfi -i sine -t 30 -c:v rawvideo -pix_fmt yuv420p -c:a ac3 "$src\a.mkv"
+    if ($LASTEXITCODE) { throw 'ffmpeg: a.mkv' }
+    ffmpeg -v error -y -f lavfi -i "testsrc=size=640x360:rate=30,noise=alls=100:allf=t" -t 10 -c:v mpeg4 -q:v 1 -movflags faststart "$src\a.mp4"
+    if ($LASTEXITCODE) { throw 'ffmpeg: a.mp4' }
+    foreach ($ext in 'mkv', 'mp4') {
+        $a = "$src\a.$ext"; $len = (Get-Item $a).Length
+        Check ($len -gt 20MB -and $I::Check($a, $null, 20MB) -eq '') "${ext}: intact file over 20 MB"
+        Copy-Damaged $a "$d\middle.$ext" { param($s) Set-Zeros $s ([long]($s.Length * 0.4)) ([int]($s.Length * 0.2)) }
+        $m = $I::Check("$d\middle.$ext", $null, 20MB); $pc = $I::Percent($m)
+        Check ($m.Length -eq 50 -and $m[25] -eq '.' -and $m[0] -eq '#' -and $pc -ge 16 -and $pc -le 26) "${ext}: empty middle ($pc%)"
+        Copy-Damaged $a "$d\short.$ext" { param($s) $s.SetLength([long]($s.Length * 0.73)) }
+        $m = $I::Check("$d\short.$ext", $null, 20MB); $pc = $I::Percent($m)
+        Check ($m.EndsWith('x') -and $pc -ge 24 -and $pc -le 30) "${ext}: truncated at 73% ($pc%)"
+        Copy-Damaged $a "$d\stray.$ext" { param($s) Set-Zeros $s ([long][math]::Floor(($s.Length - 65536) * 20 / 63)) 65536 }
+        Check ($I::Check("$d\stray.$ext", $null, 20MB) -eq '') "${ext}: one stray empty block is not a hole"
+        Copy-Damaged $a "$d\tail.$ext" { param($s) Set-Zeros $s ($s.Length - 3MB) 3MB }
+        $m = $I::Check("$d\tail.$ext", $null, 20MB)
+        Check ($m.EndsWith('.') -and $m.StartsWith('#')) "${ext}: tail filled with zeros"
+    }
+    Check ($null -eq $I::Check("$d\short.mkv", [Func[bool]] { $true }, 20MB) -and $I::Check("$d\short.mkv", $null, 1GB) -eq '') 'stopped = not checked; small files are fine'
+
+    $Sc::Player = 'mqc-no-player'   # a movie open on this PC must not change the result
+    $scan = $Sc::Scan([string[]]@($d), $pr, 2, $null, $false, $false)
+    $short = $scan | Where-Object { $_.Name -eq 'short.mkv' }; $stray = $scan | Where-Object { $_.Name -eq 'stray.mkv' }
+    $list = [MovieQualityChecker.Group]::All | Where-Object { $_.Name -eq 'Incomplete or damaged' }
+    Check ($short.Gaps.EndsWith('x') -and $stray.Gaps -eq '' -and $list.Match.Invoke($short) -and -not $list.Match.Invoke($stray) -and $list.Warn) 'scan: the file is checked and listed'
+    $Sc::WriteCsv("$d\list.csv", $scan)
+    $csv = Get-Content "$d\list.csv"
+    Check ($csv[0].EndsWith(';Missing %') -and ($csv | Where-Object { $_ -like '*short.mkv*' }) -match ';"\d+"$' -and ($csv | Where-Object { $_ -like '*stray.mkv*' }).EndsWith(';""')) 'CSV: missing percent in the last column'
+
+    # cache: both new attributes survive, an index without them loads
+    $f = New-Object MovieQualityChecker.Film; $f.Gaps = 'xx'; $f.Scenes = 'r2 s3|r10:40'
+    $Ca::Put('k|1|1', $f); $Ca::Save(); $Ca::Load()
+    Check ($Ca::Get('k|1|1').Gaps -eq 'xx' -and $Ca::Get('k|1|1').Scenes -eq 'r2 s3|r10:40') 'cache round trip of the map and the scenes'
+    $f.Scenes = $null; $Ca::Put('k|1|1', $f)
+    Check ($Ca::Get('k|1|1').Scenes -eq 'r2 s3|r10:40') 'a scan with older data does not drop the scenes'
+    [IO.File]::WriteAllText($env:MQC_CACHE, '<cache v="1" last="" lang="en"><f k="old|1|1" b="0" h="SDR"><t l="eng" c="ac3" p="" n="" ch="6" g="false" x="false" b="640" /></f></cache>')
+    $Ca::Load()
+    Check ($null -ne $Ca::Get('old|1|1') -and $null -eq $Ca::Get('old|1|1').Gaps -and $null -eq $Ca::Get('old|1|1').Scenes) 'index written by 0.5.1 loads'
+}
+
+function New-Series([int]$n, [double]$value, [int]$from = 0, [int]$to = -1) {
+    $a = New-Object double[] $n
+    if ($to -lt 0) { $to = $n }
+    for ($i = $from; $i -lt $to; $i++) { $a[$i] = $value }
+    , $a
+}
+
+function Test-Scenes {
+    $S = [MovieQualityChecker.Speakers]
+    $front = New-Series 300 0.1; $quiet = New-Series 300 0
+    $r = $S::Rate($front, $quiet, (New-Series 300 0.05 100 130), $null, $null)
+    $sc = @($S::Scenes($r))
+    Check ($r.StartsWith('r3 s1|') -and $sc.Count -eq 1 -and $sc[0].Zone -eq 'r' -and $sc[0].Start -eq 100 -and $sc[0].Percent -eq 33) "rear burst only: $r"
+    $r = $S::Rate($front, $quiet, $quiet, (New-Series 300 0.044 200 215), (New-Series 300 0.1))
+    Check ($r.StartsWith('h2 r1 s1|h200:44')) "height burst only: $r"
+    $r = $S::Rate($quiet, $quiet, $quiet, $null, $null)
+    Check ($r -eq 'r1 s1|') "silence: $r"
+    $r = $S::Rate($front, (New-Series 300 0.1), $null, $null, $null)
+    $sc = @($S::Scenes($r)); $apart = $true
+    for ($i = 1; $i -lt $sc.Count; $i++) { if ($sc[$i].Start - $sc[$i - 1].Start -lt 60) { $apart = $false } }
+    Check ($r.StartsWith('s5|') -and $sc.Count -eq 5 -and $apart) "5.1: no rear, 5 scenes a minute apart: $r"
+    $r = 'h4 r3 s5 nt|h1911:44 r2002:31 s310:52'
+    Check ($S::Summary($r) -eq 'Height 4  Rear 3  Sides 5' -and $S::Points($r) -eq 12 -and @($S::Scenes($r)).Count -eq 3 -and @($S::Scenes($r))[1].Start -eq 2002) 'result string read back'
+
+    # channel k of the decoded audio is the k-th object id: LFE 3 ignored, bed 8 up, object 10 at its height
+    $meta = '  - ID: 10', '    samplePos: 0', '    pos: [0, 1, 0.5]', '  - ID: 3', '    samplePos: 0', '  - ID: 8', '    samplePos: 0', '  - ID: 10', '    samplePos: 48000', '    pos: [0, 1, 1]'
+    $ch = New-Object 'Collections.Generic.List[double[]]'; $ch.Add([double[]](9, 1, 2)); $ch.Add([double[]](9, 1, 2))
+    $up = New-Object double[] 2; $all = New-Object double[] 2
+    $S::Heights([string[]]$meta, $ch, 0, $up, $all)
+    Check ($all[0] -eq 3 -and $up[0] -eq 2 -and $up[1] -eq 3) 'height from the object metadata'
+    $P = [MovieQualityChecker.Players]
+    Check ($P::Args('C:\x\mpc-hc64.exe', 'D:\a b.mkv', 7) -eq '"D:\a b.mkv" /start 7000' -and $P::Args('C:\x\vlc.exe', 'D:\a.mkv', 7) -eq '--start-time=7 "D:\a.mkv"' -and $null -eq $P::Args('C:\x\wmplayer.exe', 'D:\a.mkv', 7)) 'player arguments to start at a second'
+
+    # end to end on a 7.1 file: front always, rear only between 20 and 30 s
+    $d = (New-Item -ItemType Directory "$Dir\sound").FullName
+    $expr = "aevalsrc=0.2*sin(2*PI*440*t)|0|0|0|0.3*sin(2*PI*600*t)*between(t\,20\,30)|0.3*sin(2*PI*700*t)*between(t\,20\,30)|0|0:c=7.1:s=48000:d=60"
+    ffmpeg -v error -y -f lavfi -i $expr -c:a flac "$d\rear.mkv"
+    if ($LASTEXITCODE) { throw 'ffmpeg: rear.mkv' }
+    New-Win
+    Call 'AddToIndex' @([string[]]@($d), $null, $false)
+    $null = Step-Win { (Get-F 'films').Count -eq 1 -and $null -eq (Get-F 'worker') }
+    $lv = Get-F 'lv'; $lv.Items[0].Selected = $true
+    $before = @(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'MovieQualityChecker-*').Count
+    Call 'FindScenes' @()
+    $el = Step-Win { $null -eq (Get-F 'analysis') } 40
+    $film = (Get-F 'films') | Select-Object -First 1
+    $rear = @($S::Scenes($film.Scenes) | Where-Object { $_.Zone -eq 'r' })
+    Check ($el -ge 0 -and $rear.Count -eq 1 -and $rear[0].Start -eq 20) "7.1 file: rear scene at 20 s: $($film.Scenes) (${el}s)"
+    $lv = Get-F 'lv'
+    Check ($lv.Columns.ContainsKey('prova') -and (Get-F 'sceneList').Items.Count -ge 1 -and $lv.SelectedItems.Count -eq 1) 'column added and scenes listed for the selected movie'
+    Check (@(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'MovieQualityChecker-*').Count -eq $before) 'temporary folder deleted'
+    $lv.Items[0].Selected = $false
+    Close-Win
+}
+
 try {
-    if ($Part -eq 1) { Test-Pure; Test-Drive } else { Test-Watch }
+    if ($Part -eq 1) { Test-Pure; Test-Drive } elseif ($Part -eq 2) { Test-Watch } else { Test-Scenes; Test-Gaps }   # scenes first: it expects an index without any result
 } finally {
     Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
 }
