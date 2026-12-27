@@ -22,7 +22,7 @@ The executable is not signed, so Windows may show a warning the first time. If y
 - **Misleading names:** flags files whose name promises Atmos or DTS:X when the tracks do not have it.
 - **Incomplete files:** finds downloads and copies that did not finish, by looking for empty parts and for files shorter than they declare. It samples the file, so it is quick but can miss small damage.
 - **Scenes to test your speakers:** on request, rates from 1 to 5 how much a movie uses the height, rear height, rear and side speakers and lists its best scenes; double-click one to play it in MPC-BE. Height is read only from Dolby TrueHD Atmos tracks. It reads the whole file: a few minutes from a local drive, much longer over a slow network.
-- **Atmos MIX** (Windows, experimental): your language has only plain surround, but the original track is TrueHD Atmos? Right-click the movie, then "Choose how to open it" and the Atmos MIX. You hear your language in front and the 3D objects of the original around and above you, and you can switch between your track, the MIX and the original while the movie plays. It is always labelled as a MIX, because it is not an original track, and the movie file is never changed. It needs MPC-BE, truehdd and Dolby Atmos for home theater turned on in Windows. Dolby Atmos in DD+ and DTS:X cannot be mixed, nor can Blu-ray folders that split the movie into several files.
+- **Atmos MIX** (Windows, experimental): your language has only plain surround, but the original track is TrueHD Atmos? Right-click the movie, then "Choose how to open it" and the Atmos MIX. You hear your language in front and the 3D objects of the original around and above you, and you can switch between your track, the MIX and the original while the movie plays. It is always labelled as a MIX, because it is not an original track, and the movie file is never changed. It needs MPC-BE (or Kodi, [with Dolby Vision](#getting-the-best-out-of-movies-on-windows)), truehdd and Dolby Atmos for home theater turned on in Windows. Dolby Atmos in DD+ and DTS:X cannot be mixed, nor can Blu-ray folders that split the movie into several files.
 - **Self-updating index:** a moved or renamed video is recognised by size and date, without reading it again.
 - **Your columns:** right-click, then "Columns", to remove them or add one for each language found; drag the headers to reorder them.
 - **Search:** at the bottom, by name, with several words in any order (Ctrl+F).
@@ -50,6 +50,7 @@ Right-click a movie, then "Choose how to open it": you see Dolby Vision with the
 
 - **Undeclared Dolby Vision:** some files carry it but do not say so, and players ignore it. The app adds the missing declaration while Kodi reads the movie, without changing or copying the file. Keep the app open until the movie ends.
 - **No Dolby Vision logo on the TV?** Many TVs show it only when the signal changes. Stop the movie, wait a few seconds in the Kodi menu and start it again.
+- **Dolby Vision stops when another window covers the movie.** Keep other windows on another screen.
 - **Colours too strong?** TVs often keep a separate picture mode for Dolby Vision: while the movie plays, choose a cinema or dark one. Pink and green faces mean that something is really wrong.
 - The profile list was checked on test build 4 and may change in later ones.
 
@@ -60,7 +61,7 @@ We have not found a Windows player that sends HDR10+ to the TV: MPC-BE and the K
 ### Atmos and DTS:X
 
 - The player must send the original track untouched (passthrough or bitstreaming). MPC-BE and Kodi can both do it.
-- If only the original language has Atmos, "Choose how to open it" lets you decide for each movie: Dolby Vision with your language, Dolby Vision with the original Atmos, or the [Atmos MIX](#what-it-does), which keeps your language and adds the 3D sounds of the original. The MIX plays in MPC-BE, so it has no Dolby Vision.
+- If only the original language has Atmos, "Choose how to open it" lets you decide for each movie: Dolby Vision with your language, Dolby Vision with the original Atmos, or the [Atmos MIX](#what-it-does), which keeps your language and adds the 3D sounds of the original. The MIX plays in MPC-BE without Dolby Vision or, for MKV files, in the Kodi build above with it (experimental). In that case Kodi gets the movie without its sound, and closes when the MIX does.
 
 ### IMAX versions
 
@@ -95,7 +96,7 @@ Without a window: `MovieQualityChecker.exe "D:\Movies" -csv list.csv`
 
 - The index stays on your computer, in `%LOCALAPPDATA%\MovieQualityChecker` (on Linux `~/.local/share/MovieQualityChecker`).
 - At startup the app asks GitHub whether there is a new version, and updates only if you say yes. You can also check from the Options menu. The first time you analyse a TrueHD Atmos track it offers to download truehdd, if you do not have it. It makes no other requests to the internet.
-- A movie with undeclared Dolby Vision is passed to Kodi through a random address that only this PC can reach, and only while the app is open.
+- A movie with undeclared Dolby Vision, or with the Atmos MIX, is passed to Kodi through a random address that only this PC can reach, and only while the app is open.
 
 ## Credits
 

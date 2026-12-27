@@ -145,6 +145,13 @@ function Test-Pure {
     $old = 'film tipo ita eng altre video hdr dim cartella'; $mine = 'film ita hdr tipo altre video dim cartella'; $before = $Ca::Columns
     Check ((& $cols '' $old) -eq 'film tipo hdr ita eng altre video dim cartella' -and (& $cols 'hdr="1"' $old) -eq $old -and (& $cols '' $mine) -eq $mine) 'HDR column moved after the type once, never when the user chose the order'
     $Ca::Columns = $before
+    $quiet = [BitConverter]::ToString([byte[]]$De::Silent($was)); $sound = [BitConverter]::ToString($was)
+    Check ($quiet -eq $sound.Replace('83-81-02', '83-81-20') -and $quiet -ne $sound -and $null -eq $De::Silent((New-Object byte[] 50))) 'MIX with Kodi: only the audio tracks are hidden'
+    $Kd = [MovieQualityChecker.KodiDriver]
+    Check ([Math]::Abs($Kd::Time('{"id":3,"result":{"speed":1,"time":{"hours":1,"milliseconds":250,"minutes":2,"seconds":3}}}') - 3723.25) -lt 1e-9 -and $Kd::Time('{"error":{"code":-32100}}') -eq -1) 'MIX with Kodi: position read'
+    [IO.File]::WriteAllText("$Dir\gui.xml", '<settings version="2"><setting id="audiooutput.audiodevice">DIRECTSOUND:default</setting><setting id="audiooutput.guisoundmode">0</setting><setting id="other">changed</setting></settings>')
+    [IO.File]::WriteAllText("$Dir\kodi-restore.xml", "<restore file=`"$Dir\gui.xml`"><setting id=`"audiooutput.audiodevice`">WASAPI:mine</setting></restore>"); $Kd::Restore(); $gui = [IO.File]::ReadAllText("$Dir\gui.xml")
+    Check ($gui.Contains('WASAPI:mine') -and -not $gui.Contains('guisoundmode') -and $gui.Contains('changed') -and -not (Test-Path "$Dir\kodi-restore.xml")) 'MIX with Kodi: the sound settings are put back, the others stay'
     $Mx = [MovieQualityChecker.Mix]; function New-Track($l, $c, $n, $p = '') { $k = New-Object MovieQualityChecker.Track; $k.Lang = $l; $k.Codec = $c; $k.Ch = $n; $k.Profile = $p; $k }
     $atmos = New-Track eng truehd 8 'Dolby TrueHD + Dolby Atmos'; $list = [MovieQualityChecker.Track[]]@($atmos, (New-Track ita ac3 6), (New-Track ita eac3 6), (New-Track fra aac 2), (New-Track ger ac3 6), (New-Track ger truehd 8 'Dolby TrueHD + Dolby Atmos'), (New-Track eng ac3 6))
     $dubs = @($Mx::Dubs($list)); Check ($Mx::Objects($list) -eq $atmos -and $dubs.Count -eq 1 -and $dubs[0].Lang -eq 'ita' -and $dubs[0].Codec -eq 'eac3') 'MIX: offered for the languages without their own Atmos, with their best track'

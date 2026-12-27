@@ -186,24 +186,42 @@ namespace MovieQualityChecker
     public static class KodiLink
     {
         public const int PORT = 9090;
-        static string Ask(int port, string method, string more)
+        // One connection; Kodi also sends notices on it, which are skipped
+        public sealed class Line : IDisposable
         {
-            try
+            readonly TcpClient c; readonly NetworkStream net; readonly List<byte> got = new List<byte>(); readonly byte[] b = new byte[65536]; int id;
+            public Line(int port) { c = new TcpClient("127.0.0.1", port) { NoDelay = true }; net = c.GetStream(); net.ReadTimeout = 3000; }
+            public void Dispose() { c.Close(); }
+            public string Ask(string method, string more)
             {
-                using (TcpClient c = new TcpClient("127.0.0.1", port))
+                string mine = "\"id\":" + ++id; byte[] q = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\"," + mine + ",\"method\":\"" + method + "\",\"params\":{" + more + "}}"); net.Write(q, 0, q.Length);
+                while (true)
                 {
-                    NetworkStream n = c.GetStream(); n.ReadTimeout = 3000; List<byte> got = new List<byte>(); byte[] b = Encoding.ASCII.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"" + method + "\",\"params\":{\"playerid\":1," + more + "}}"); n.Write(b, 0, b.Length); b = new byte[65536];
-                    while (true)
-                    {
-                        int k = n.Read(b, 0, b.Length); if (k == 0) return ""; got.AddRange(b.Take(k)); string s = Encoding.UTF8.GetString(got.ToArray());
-                        if (s.Contains("\"id\":7") && s.Count(x => x == '{') == s.Count(x => x == '}')) return s;
-                    }
+                    for (string x = Take(); x != null; x = Take()) if (x.Contains(mine + ",") || x.Contains(mine + "}")) return x;
+                    int k = net.Read(b, 0, b.Length); if (k == 0) throw new IOException(); got.AddRange(b.Take(k));
                 }
             }
+            // "playerid":N of what is playing, null if nothing is: a movie given at startup is not in the usual player 1
+            public string Player() { Match m = Regex.Match(Ask("Player.GetActivePlayers", ""), "\"playerid\":\\d+"); return m.Success ? m.Value : null; }
+            // First whole message received, null if there is none yet
+            string Take()
+            {
+                int deep = 0; bool text = false;
+                for (int i = 0; i < got.Count; i++)
+                {
+                    byte x = got[i]; if (text) { if (x == '\\') i++; else if (x == '"') text = false; continue; }
+                    if (x == '"') text = true; else if (x == '{') deep++; else if (x == '}' && --deep == 0) { string s = Encoding.UTF8.GetString(got.ToArray(), 0, i + 1); got.RemoveRange(0, i + 1); return s; }
+                }
+                return null;
+            }
+        }
+        static string Ask(int port, string method, string more)
+        {
+            try { using (Line l = new Line(port)) { string p = l.Player(); return p == null ? "" : l.Ask(method, p + "," + more); } }
             catch (SocketException) { return ""; }
             catch (IOException) { return ""; }
         }
-        static string Value(string json, string key) { return Regex.Match(json, "\"" + key + "\":\"?([^\",}]*)").Groups[1].Value; }
+        public static string Value(string json, string key) { return Regex.Match(json, "\"" + key + "\":\"?([^\",}]*)").Groups[1].Value; }
         // Number of the track for Kodi, -1 if not found. Same order as in the file; on discs Kodi may list fewer or more tracks: then same language, format and channels
         public static int Pick(string reply, List<Track> tracks, Track want)
         {
@@ -273,12 +291,30 @@ namespace MovieQualityChecker
             }
             catch (Exception ex) { if (ex is IndexOutOfRangeException || ex is OverflowException || ex is InvalidDataException || ex is ArgumentException) return null; throw; }
         }
+        // The same start with the audio tracks hidden, so that the player leaves the sound output to the MIX. null if it is not an MKV
+        public static byte[] Silent(byte[] head)
+        {
+            head = (byte[])head.Clone();
+            try
+            {
+                El e = Next(head, 0); if (e.Id != 0x1A45DFA3) return null;
+                e = Next(head, e.End); if (e.Id != 0x18538067) return null;
+                for (e = Next(head, e.Data); e.Id != 0x1654AE6B; e = Next(head, e.End)) { }
+                for (int p = e.Data; p < e.End; )
+                {
+                    El t = Next(head, p); p = t.End; if (t.Id == 0xBF) head[t.At] = 0xEC;   // a checksum would no longer match
+                    if (t.Id == 0xAE) for (int q = t.Data; q < t.End; ) { El x = Next(head, q); q = x.End; if (x.Id == 0x83 && x.Size == 1 && head[x.Data] == 2) head[x.Data] = 0x20; }   // a type that players skip
+                }
+                return head;
+            }
+            catch (Exception ex) { if (ex is IndexOutOfRangeException || ex is OverflowException || ex is InvalidDataException || ex is ArgumentException) return null; throw; }
+        }
         static TcpListener server;
-        // Address to open in the player, null if the declaration cannot be added. It works while this app is open
-        public static string Serve(string path, string dv)
+        // Address to open in the player, null if the file does not allow it. dv: what to declare, null = nothing. It works while this app is open
+        public static string Serve(string path, string dv, bool silent)
         {
             byte[] head; using (FileStream s = Open(path)) { head = new byte[(int)Math.Min(s.Length, 1 << 20)]; int n = 0, k; while (n < head.Length && (k = s.Read(head, n, head.Length - n)) > 0) n += k; }
-            head = Declare(head, dv); if (head == null) return null;
+            if (dv != null) head = Declare(head, dv); if (silent && head != null) head = Silent(head); if (head == null) return null;
             if (server != null) server.Stop();
             TcpListener mine = server = new TcpListener(IPAddress.Loopback, 0); mine.Start();
             string page = "/" + Guid.NewGuid().ToString("N") + "/" + Uri.EscapeDataString(Path.GetFileName(path));   // other programs cannot guess it
@@ -494,7 +530,7 @@ namespace MovieQualityChecker
     // a moved movie stays valid, a changed one is read again. Errors are not saved, so they are retried.
     public static class Cache
     {
-        static readonly string FILE = Environment.GetEnvironmentVariable("MQC_CACHE") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MovieQualityChecker", "cache.xml");
+        public static readonly string FILE = Environment.GetEnvironmentVariable("MQC_CACHE") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MovieQualityChecker", "cache.xml");
         static readonly Dictionary<string, Film> map = new Dictionary<string, Film>();   // Tracks and Video only; Video = -1: read without bitrate, to be read again
         public static string LastRoot = "";
         public static void RememberAll() { LastRoot = Roots.Count > 0 ? STORED_ALL : ""; }
@@ -503,6 +539,7 @@ namespace MovieQualityChecker
         public static string Lang = "";   // "en", "it", "" = follow the system
         public static bool Advice = true;   // suggest a player for Atmos and DTS:X
         public static volatile string Kodi = "";   // kodi.exe of the build with Dolby Vision output, chosen by the user
+        public static volatile int KodiDelay;   // the same as MixDelay, when Kodi plays the video
         public static volatile int MixDelay;   // milliseconds the sound of the Atmos MIX is played after the video
         public static volatile bool FidelityFirst;   // audio order: lossless surround before lossy 3D
         public static int InfoHeight = 150;   // height of the details below the list
@@ -624,7 +661,7 @@ namespace MovieQualityChecker
                 if (Environment.GetEnvironmentVariable("MQC_CACHE") == null && !File.Exists(FILE) && File.Exists(before)) { Directory.CreateDirectory(Path.GetDirectoryName(FILE)); File.Copy(before, FILE); }
                 if (!File.Exists(FILE)) return;
                 XElement r = XDocument.Load(FILE).Root;
-                Lang = (string)r.Attribute("lang") ?? ""; Advice = r.Attribute("noadvice") == null; InfoHeight = (int?)r.Attribute("info") ?? 150; MixDelay = (int?)r.Attribute("mix") ?? 0; Kodi = (string)r.Attribute("kodi") ?? ""; FidelityFirst = (string)r.Attribute("order") == "fidelity";
+                Lang = (string)r.Attribute("lang") ?? ""; Advice = r.Attribute("noadvice") == null; InfoHeight = (int?)r.Attribute("info") ?? 150; MixDelay = (int?)r.Attribute("mix") ?? 0; KodiDelay = (int?)r.Attribute("mixkodi") ?? 0; Kodi = (string)r.Attribute("kodi") ?? ""; FidelityFirst = (string)r.Attribute("order") == "fidelity";
                 if (Lang != "en" && Lang != "it") Lang = "";
                 L.It = L.Pick(Lang);
                 LastRoot = (string)r.Attribute("last") ?? "";
@@ -651,7 +688,7 @@ namespace MovieQualityChecker
             lock (saving) try
             {
                 XElement r;
-                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 1), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
+                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 1), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
                     e.Value.Tracks.Select(t => new XElement("t", new XAttribute("l", t.Lang), new XAttribute("c", t.Codec), new XAttribute("p", t.Profile), new XAttribute("n", t.Title),
                         new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null, t.Set ? new XAttribute("u", 1) : null)))));
                 Directory.CreateDirectory(Path.GetDirectoryName(FILE));
@@ -2525,28 +2562,38 @@ namespace MovieQualityChecker
         }
 #if !LINUX
         // A Kodi that is already open takes no new movie: it is asked to close first, never forced
-        void OpenKodi(Film f, Track track)
+        // Path of Kodi, asked the first time; null if the user gives up. running: the open ones, to be closed
+        string AskKodi(out Process[] running)
         {
-            string name = "Movie quality checker", exe = Cache.Kodi;
+            string name = "Movie quality checker", exe = Cache.Kodi; running = null;
             if (!File.Exists(exe))
             {
                 DialogResult answer = MessageBox.Show(this, L.T("Real Dolby Vision from Windows needs an unofficial test build of Kodi, an NVIDIA card and a Dolby Vision TV on HDMI. The normal Kodi is not enough.\n\nYes: I have it, choose its kodi.exe\nNo: open its download page", "Il Dolby Vision vero da Windows richiede una versione di prova non ufficiale di Kodi, una scheda NVIDIA e una TV Dolby Vision collegata in HDMI. Il Kodi normale non basta.\n\nS\u00ec: ce l'ho, scelgo il suo kodi.exe\nNo: apri la pagina per scaricarlo"), name, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Information);
                 if (answer == DialogResult.No) Process.Start(Players.KODI_URL);
-                if (answer != DialogResult.Yes) return;
+                if (answer != DialogResult.Yes) return null;
                 using (OpenFileDialog d = new OpenFileDialog { Filter = "Kodi|kodi.exe", InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) })
                 {
-                    if (d.ShowDialog(this) != DialogResult.OK) return;
+                    if (d.ShowDialog(this) != DialogResult.OK) return null;
                     Cache.Kodi = exe = d.FileName; Cache.Save();
                 }
             }
-            Process[] running = Process.GetProcessesByName("kodi");
-            if (running.Length > 0 && MessageBox.Show(this, L.T("Kodi is already open and cannot receive another movie. Close it and open this one?", "Kodi \u00e8 gi\u00e0 aperto e non pu\u00f2 ricevere un altro film. Chiuderlo e aprire questo?"), name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            running = Process.GetProcessesByName("kodi");
+            if (running.Length > 0 && MessageBox.Show(this, L.T("Kodi is already open and cannot receive another movie. Close it and open this one?", "Kodi \u00e8 gi\u00e0 aperto e non pu\u00f2 ricevere un altro film. Chiuderlo e aprire questo?"), name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return null;
+            return exe;
+        }
+        static void CloseAll(Process[] running)
+        {
+            foreach (Process p in running) using (p) { p.CloseMainWindow(); if (!p.WaitForExit(20000)) throw new Exception(L.T("Kodi did not close: close it yourself and try again.", "Kodi non si \u00e8 chiuso: chiudilo tu e riprova.")); }
+        }
+        void OpenKodi(Film f, Track track)
+        {
+            string name = "Movie quality checker"; Process[] running; string exe = AskKodi(out running); if (exe == null) return;
             Cursor = Cursors.AppStarting;
             Task.Factory.StartNew(() =>
             {
-                string what = f.DvAdded ? Declared.Serve(f.FullPath, f.Dv) : Entry(f);
+                string what = f.DvAdded ? Declared.Serve(f.FullPath, f.Dv, false) : Entry(f);
                 if (what == null) throw new Exception(L.T("This file has no room for the Dolby Vision declaration: it can only play in HDR10.", "In questo file non c'\u00e8 spazio per la dichiarazione Dolby Vision: si pu\u00f2 vedere solo in HDR10."));
-                foreach (Process p in running) using (p) { p.CloseMainWindow(); if (!p.WaitForExit(20000)) throw new Exception(L.T("Kodi did not close: close it yourself and try again.", "Kodi non si \u00e8 chiuso: chiudilo tu e riprova.")); }
+                CloseAll(running); KodiDriver.Restore();
                 Process.Start(new ProcessStartInfo(exe, Players.KodiArgs(exe, what)) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) });
             }).ContinueWith(t =>
             {
@@ -2573,26 +2620,28 @@ namespace MovieQualityChecker
             if (to.Count > 0 && Mix.Dubs(f.Tracks).Count > 0) to.Add(new ToolStripSeparator());
             foreach (Track t in sorted(Mix.Dubs(f.Tracks)))
             {
-                string lang = t.Lang;
-                to.Add(string.Format(L.T("Atmos MIX: {0} voices + {1} Atmos objects", "MIX Atmos: voci in {0} + oggetti Atmos in {1}"), spoken(lang), spoken(Mix.Objects(f.Tracks).Lang)) + (f.Dv != "" ? L.T("  (no Dolby Vision)", "  (senza Dolby Vision)") : ""), null, (s, e) => OpenMix(f, lang, 0)).Enabled = !Busy && probe != null && mixing == null;
+                string lang = t.Lang, mix = string.Format(L.T("Atmos MIX: {0} voices + {1} Atmos objects", "MIX Atmos: voci in {0} + oggetti Atmos in {1}"), spoken(lang), spoken(Mix.Objects(f.Tracks).Lang)); bool free = !Busy && probe != null && mixing == null;
+                if ((f.DvOnWindows || f.DvAdded) && !f.IsDisc && f.FullPath.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase)) to.Add("Dolby Vision + " + mix + L.T("  (experimental)", "  (sperimentale)"), null, (s, e) => OpenMix(f, lang, 0, true)).Enabled = free;
+                to.Add(mix + (f.Dv != "" ? L.T("  (no Dolby Vision)", "  (senza Dolby Vision)") : ""), null, (s, e) => OpenMix(f, lang, 0, false)).Enabled = free;
             }
         }
         MixWindow mixing;
-        void OpenMix(Film f, string lang, double from)
+        void OpenMix(Film f, string lang, double from, bool dv)
         {
             string here = AppDomain.CurrentDomain.BaseDirectory, ffmpeg = Tools.Find("ffmpeg", here), truehdd = Tools.Find("truehdd", here), name = "Movie quality checker";
             if (ffmpeg == null) { MessageBox.Show(this, Tools.MissingText("ffmpeg", L.T("decodes the sound", "decodifica l'audio")), name, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-            if (!File.Exists(Players.MpcBe)) { if (MessageBox.Show(this, L.T("The MIX plays the video in MPC-BE, a free player. Open its download page?", "Il MIX riproduce il video in MPC-BE, un lettore gratuito. Aprire la pagina per scaricarlo?"), name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) Process.Start(Players.URL); return; }
+            if (!dv && !File.Exists(Players.MpcBe)) { if (MessageBox.Show(this, L.T("The MIX plays the video in MPC-BE, a free player. Open its download page?", "Il MIX riproduce il video in MPC-BE, un lettore gratuito. Aprire la pagina per scaricarlo?"), name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) Process.Start(Players.URL); return; }
             bool fetch = truehdd == null;
             if (fetch && MessageBox.Show(this, L.T("To read the Atmos objects the app needs truehdd, a small free program (1.4 MB) from github.com/truehdd. Download it?", "Per leggere gli oggetti Atmos serve truehdd, un piccolo programma gratuito (1,4 MB) da github.com/truehdd. Scaricarlo?"), name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             if (f.IsDisc && Scanner.Split(f)) { MessageBox.Show(this, L.T("This disc splits the movie into several files: the MIX cannot play it yet.", "Questo disco divide il film in pi\u00f9 file: il MIX non pu\u00f2 ancora riprodurlo."), name); return; }
+            Process[] running = null; string player = Players.MpcBe, address = null; if (dv && (player = AskKodi(out running)) == null) return;
             Film now = new Film { FullPath = f.FullPath, Name = f.Name, IsDisc = f.IsDisc, Probe = Scanner.Media(f) }; Cursor = Cursors.AppStarting;
-            Task.Factory.StartNew(() => { if (fetch) truehdd = Tools.DownloadTrueHdd(); Scanner.Read(now, probe, false); }).ContinueWith(t =>   // the stream numbers are not in the index
+            Task.Factory.StartNew(() => { if (fetch) truehdd = Tools.DownloadTrueHdd(); Scanner.Read(now, probe, false); if (!dv) return; address = Declared.Serve(f.FullPath, f.DvAdded ? f.Dv : null, true); if (address == null) throw new Exception(L.T("This file cannot be sent to Kodi without its sound.", "Questo file non si pu\u00f2 passare a Kodi senza il suo audio.")); CloseAll(running); }).ContinueWith(t =>   // the stream numbers are not in the index
             {
                 Cursor = Cursors.Default; if (IsDisposed || mixing != null) return;
                 Track original = Mix.Objects(now.Tracks); int k = f.Tracks.IndexOf(Mix.Dubs(f.Tracks).First(d => d.Lang == lang));   // same order; the language may have been set by the user
                 if (t.IsFaulted || now.Err != null || original == null || k >= now.Tracks.Count) { MessageBox.Show(this, t.IsFaulted ? t.Exception.GetBaseException().Message : now.Err ?? L.T("The movie has changed: read its data again.", "Il film \u00e8 cambiato: rileggi i dati."), name); return; }
-                mixing = new MixWindow(ffmpeg, truehdd, Players.MpcBe, now.Probe, f.Name, now.Tracks[k], original, Title(lang), Title(original.Lang), from);
+                mixing = new MixWindow(address, ffmpeg, truehdd, player, now.Probe, f.Name, now.Tracks[k], original, Title(lang), Title(original.Lang), from);
                 mixing.FormClosed += (s, e) => mixing = null; mixing.Show();
             }, TaskScheduler.FromCurrentSynchronizationContext());
         }

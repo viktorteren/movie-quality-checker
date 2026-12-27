@@ -1,4 +1,4 @@
-﻿// Atmos MIX (Windows only): plays a movie in MPC-BE with the dubbed track in front and the 3D objects of the original
+﻿// Atmos MIX (Windows only): plays a movie in MPC-BE or Kodi with the dubbed track in front and the 3D objects of the original
 // TrueHD Atmos track at the sides, behind and above. It is computed while the movie plays: nothing is written to the movie.
 using System;
 using System.Collections.Generic;
@@ -7,9 +7,12 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using System.Xml.Linq;
 
 namespace MovieQualityChecker
 {
@@ -356,7 +359,19 @@ namespace MovieQualityChecker
         public bool Correcting { get { return jumping || Math.Abs(Thread.VolatileRead(ref adjust)) > 48; } }
 
         static void Ok(int h, string what) { if (h < 0) throw new IOException(what + " (0x" + h.ToString("x8") + ")"); }
+        // The TV drops the sound output for a moment when it changes picture mode (Dolby Vision): it is opened again
         void Run()
+        {
+            for (int tries = 0; !stop; tries++)
+            {
+                int began = Environment.TickCount; string e = Session(); if (e == null) return;
+                if (Environment.TickCount - began > 10000) tries = 0;
+                if (tries >= 5) { Error = e; return; }
+                for (int i = 0; i < 20 && !stop; i++) Thread.Sleep(50);
+            }
+        }
+        // null = closed on request, otherwise what went wrong
+        string Session()
         {
             IStream3D stream = null; IntPtr format = Marshal.AllocHGlobal(18), settings = Marshal.AllocHGlobal(40), variant = Marshal.AllocHGlobal(24); AutoResetEvent wake = new AutoResetEvent(false);
             try
@@ -405,9 +420,9 @@ namespace MovieQualityChecker
                     if (run) { s.Play = at + take; if (take != n) Interlocked.Add(ref adjust, n - take); }
                     Interlocked.Exchange(ref stamp, Stopwatch.GetTimestamp());
                 }
-                stream.Stop();
+                stream.Stop(); return null;
             }
-            catch (Exception e) { Error = e.Message; }
+            catch (Exception e) { return e.Message; }
             finally { if (stream != null) Marshal.ReleaseComObject(stream); Marshal.FreeHGlobal(format); Marshal.FreeHGlobal(settings); Marshal.FreeHGlobal(variant); }
         }
         // The volume changes gradually over the period, so switching and pausing make no clicks
@@ -424,7 +439,7 @@ namespace MovieQualityChecker
         }
     }
 
-    // Small window that drives MPC-BE (its own audio is off) and keeps the sound in time with the video
+    // Small window that drives the player (its own audio is off) and keeps the sound in time with the video
     public sealed class MixWindow : Form
     {
         [StructLayout(LayoutKind.Sequential)] struct CopyData { public IntPtr What; public int Size; public IntPtr Data; }
@@ -440,13 +455,14 @@ namespace MovieQualityChecker
         readonly RadioButton[] choice = new RadioButton[3]; readonly NumericUpDown late = new NumericUpDown { Minimum = -500, Maximum = 500, Increment = 10, Width = 70 };
         readonly Label state = new Label { AutoSize = false, Dock = DockStyle.Bottom, Height = 48, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 12, 0) };
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 50 };
-        public readonly MixOutput Out = new MixOutput(); Process player; IntPtr hwnd; readonly double from;
+        public readonly MixOutput Out = new MixOutput(); readonly string address; KodiDriver kodi; Process player; IntPtr hwnd; readonly double from;
         bool loaded, hold, resume, playing, seeking, closing; double seekTo; int seekAt, changedAt, askedAt, pausedAt, decodedAt; readonly List<double> errors = new List<double>();
         public double LastError; public int Corrections, Loads;
 
-        public MixWindow(string ffmpeg, string truehdd, string mpc, string file, string title, Track dub, Track original, string dubName, string originalName, double from)
+        // address: null for MPC-BE; for Kodi, where it reads the movie without sound
+        public MixWindow(string address, string ffmpeg, string truehdd, string mpc, string file, string title, Track dub, Track original, string dubName, string originalName, double from)
         {
-            this.ffmpeg = ffmpeg; this.truehdd = truehdd; this.mpc = mpc; this.file = file; this.dub = dub; this.original = original; this.from = from;
+            this.ffmpeg = ffmpeg; this.truehdd = truehdd; this.address = address; this.mpc = mpc; this.file = file; this.dub = dub; this.original = original; this.from = from;
             Text = "MIX Atmos: " + title; Font = new Font("Segoe UI", 10f); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen; ClientSize = new Size(660, 262);
             names = new string[] {
                 string.Format(L.T("{0}, original track", "{0}, traccia originale"), dubName) + ":  " + dub.Label,
@@ -458,17 +474,21 @@ namespace MovieQualityChecker
             row.Controls.Add(new Label { Text = L.T("Sound later than the video by (ms):", "Audio in ritardo sul video di (ms):"), AutoSize = true, Margin = new Padding(3, 6, 3, 0) }); row.Controls.Add(late);
             row.Controls.Add(new Label { Text = L.T("a negative number plays it earlier", "un numero negativo lo anticipa"), AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(8, 6, 3, 0) }); p.Controls.Add(row);
             Controls.Add(p); Controls.Add(state);
-            late.Value = Math.Max(late.Minimum, Math.Min(late.Maximum, Cache.MixDelay)); late.ValueChanged += (s, e) => { Cache.MixDelay = (int)late.Value; errors.Clear(); };
+            late.Value = Math.Max(late.Minimum, Math.Min(late.Maximum, address == null ? Cache.MixDelay : Cache.KodiDelay)); late.ValueChanged += (s, e) => { if (address == null) Cache.MixDelay = (int)late.Value; else Cache.KodiDelay = (int)late.Value; errors.Clear(); };
             Out.Mode = 1; choice[1].Checked = true;
             timer.Tick += (s, e) => Tick();
             Shown += (s, e) => Open();
-            FormClosing += (s, e) => { closing = true; timer.Stop(); for (int i = 1; i <= 3; i++) UnregisterHotKey(Handle, i); try { if (player != null && !player.HasExited) player.CloseMainWindow(); } catch { } MixSource x = Out.Source; Out.Dispose(); if (x != null) x.Dispose(); Cache.Save(); };
+            FormClosing += (s, e) => { closing = true; timer.Stop(); for (int i = 1; i <= 3; i++) UnregisterHotKey(Handle, i); if (kodi != null) { kodi.Dispose(); KodiDriver.End(player); player = null; } try { if (player != null && !player.HasExited) player.CloseMainWindow(); } catch { } MixSource x = Out.Source; Out.Dispose(); if (x != null) x.Dispose(); Cache.Save(); };
         }
 
         void Open()
         {
             for (int i = 1; i <= 3; i++) RegisterHotKey(Handle, i, 3 /* Ctrl+Alt */, (int)Keys.D0 + i);
-            try { player = Process.Start(mpc, PlayerArgs + "/new /audiorenderer \"Null Audio Renderer (Any)\" /slave " + Handle.ToInt64() + " " + Os.Quote(file) + (from > 0 ? " /start " + (long)(from * 1000) : "")); }
+            try
+            {
+                if (address != null) { player = KodiDriver.Start(mpc, address); kodi = new KodiDriver(KodiLink.PORT, from, (what, t, at) => { try { BeginInvoke(new Action(() => Event(what, what == STATE ? "2" : what == PLAYMODE ? (t < 0 ? "1" : "0") : "", t < 0 ? 0 : t + (what == SEEK || !playing && what == POSITION ? 0 : KodiDriver.Clock - at)))); } catch (InvalidOperationException) { } }); }   // the window may be closing
+                else player = Process.Start(mpc, PlayerArgs + "/new /audiorenderer \"Null Audio Renderer (Any)\" /slave " + Handle.ToInt64() + " " + Os.Quote(file) + (from > 0 ? " /start " + (long)(from * 1000) : ""));
+            }
             catch (Exception e) { state.Text = e.Message; return; }
             timer.Start();
         }
@@ -476,11 +496,13 @@ namespace MovieQualityChecker
         // Text over the video, so it is always clear which sound is playing
         void Say(string text)
         {
+            if (kodi != null) { kodi.Say(text); return; }
             byte[] b = new byte[8 + 256]; BitConverter.GetBytes(1).CopyTo(b, 0); BitConverter.GetBytes(4000).CopyTo(b, 4);
             if (text.Length > 127) text = text.Substring(0, 127); System.Text.Encoding.Unicode.GetBytes(text).CopyTo(b, 8); Send(SHOW_TEXT, b);
         }
         void Send(uint what, byte[] data = null)
         {
+            if (kodi != null) { kodi.Do(what); return; }
             if (hwnd == IntPtr.Zero) return; data = data ?? new byte[2];
             IntPtr p = Marshal.AllocHGlobal(data.Length), r; Marshal.Copy(data, 0, p, data.Length);
             CopyData c = new CopyData { What = new IntPtr((long)what), Size = data.Length, Data = p };
@@ -493,19 +515,32 @@ namespace MovieQualityChecker
             if (m.Msg != 0x4A) { base.WndProc(ref m); return; }
             CopyData c = (CopyData)Marshal.PtrToStructure(m.LParam, typeof(CopyData)); m.Result = (IntPtr)1; if (closing) return;
             string s = c.Data == IntPtr.Zero ? "" : Marshal.PtrToStringUni(c.Data, c.Size / 2).TrimEnd('\0'); double t; bool number = double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out t);
-            long h; int now = Environment.TickCount;
-            switch ((uint)c.What.ToInt64())
+            long h; if ((uint)c.What.ToInt64() == CONNECT && long.TryParse(s, out h)) hwnd = new IntPtr(h);
+            if (number || (uint)c.What.ToInt64() != SEEK && (uint)c.What.ToInt64() != POSITION) Event((uint)c.What.ToInt64(), s, t);
+        }
+        // What the player says, in the terms of MPC-BE. t: second of the movie
+        void Event(uint what, string s, double t)
+        {
+            if (closing) return; int now = Environment.TickCount;
+            switch (what)
             {
-                case CONNECT: if (long.TryParse(s, out h)) hwnd = new IntPtr(h); break;
-                case STATE: if (s == "2" && !loaded) { loaded = true; hold = resume = true; playing = true; pausedAt = now - 1700; } break;
+                case STATE: if (s == "2" && !loaded) { loaded = true; hold = resume = true; playing = true; pausedAt = now - 1700; if (kodi != null) KeepOff(); } break;
                 case PLAYMODE:
                     bool play = s == "0"; if (play != playing) changedAt = now; playing = play;
                     if (play && (hold || seeking)) resume = true;   // after a jump MPC-BE starts again only if it was playing
+                    if (kodi != null && play && !hold && !seeking && Out.Source != null) { long at = (long)((t + OUTPUT - (double)late.Value / 1000 - Out.Source.Start) * MixSource.RATE); if (Out.Source.Has(at)) Out.Source.Play = at; }   // Kodi tells it a little later
                     if (!hold && !seeking) Out.Paused = !play; errors.Clear(); break;
-                case SEEK: if (number && loaded) Jump(t, now); break;
-                case POSITION: if (number) Position(t, now); break;
+                case SEEK: if (loaded) Jump(t, now); break;
+                case POSITION: Position(t, now); break;
                 case DISCONNECT: BeginInvoke(new Action(Close)); break;
             }
+        }
+        // Another window on the screen of the movie would interrupt Dolby Vision
+        void KeepOff()
+        {
+            try { player.Refresh(); if (player.MainWindowHandle == IntPtr.Zero) return; } catch (InvalidOperationException) { return; }
+            Screen busy = Screen.FromHandle(player.MainWindowHandle), free = Screen.AllScreens.FirstOrDefault(x => !x.Equals(busy)); if (free == null || !Screen.FromControl(this).Equals(busy)) return;
+            Location = new Point(free.WorkingArea.X + (free.WorkingArea.Width - Width) / 2, free.WorkingArea.Y + (free.WorkingArea.Height - Height) / 2);
         }
         void Jump(double t, int now)
         {
@@ -518,7 +553,7 @@ namespace MovieQualityChecker
             if (hold || seeking || Out.Paused || Out.Correcting || now - changedAt < 300) return;
             errors.Add(t + OUTPUT - (double)late.Value / 1000 - Out.Now); if (errors.Count < 5) return;
             double e = errors.OrderBy(x => x).ElementAt(2); errors.Clear(); LastError = e;
-            if (Math.Abs(e) > 0.006) { Out.Correct(e); Corrections++; }
+            if (Math.Abs(e) > (kodi == null ? 0.006 : 0.012)) { Out.Correct(e); Corrections++; }
         }
         void Decode(double t) { MixSource old = Out.Source; Out.Source = new MixSource(ffmpeg, truehdd, file, dub, original, Math.Max(0, t)); Loads++; decodedAt = Environment.TickCount; if (old != null) old.Dispose(); }
 
@@ -539,6 +574,112 @@ namespace MovieQualityChecker
             else if (loaded && now - askedAt >= 200 && (s == null ? !playing : playing && !hold)) { askedAt = now; Send(ASK_POSITION); }
             state.Text = hold || seeking || !loaded ? L.T("Preparing the sound: the video starts by itself...", "Preparo l'audio: il video parte da solo...")
                 : (playing ? L.T("Playing: ", "In riproduzione: ") : L.T("Paused: ", "In pausa: ")) + names[Out.Mode];
+        }
+    }
+
+    // Follows and drives Kodi through its local port, speaking to the window in the terms of MPC-BE.
+    // Kodi updates its position about five times a second: the exact moment is when the number changes, so it is read often just around it
+    public sealed class KodiDriver : IDisposable
+    {
+        const uint STATE = 0x50000001, PLAYMODE = 0x50000002, POSITION = 0x50000007, SEEK = 0x50000008, DISCONNECT = 0x5000000B, DO_PLAY = 0xA0000004, DO_PAUSE = 0xA0000005, ASK_POSITION = 0xA0003004;
+        public static string PlayerArgs = "";   // for the tests
+        public static double Clock { get { return Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency; } }
+        readonly int port; readonly double from; readonly Action<uint, double, double> tell; readonly Queue<string[]> todo = new Queue<string[]>(); volatile bool stop, asked;
+        // tell: what, second of the movie (-1 = paused, for PLAYMODE), moment of the clock it refers to
+        public KodiDriver(int port, double from, Action<uint, double, double> tell) { this.port = port; this.from = from; this.tell = tell; new Thread(Run) { IsBackground = true, Priority = ThreadPriority.AboveNormal }.Start(); }
+        public void Dispose() { stop = true; }
+
+        // Settings for this run: Kodi leaves the sound output free. Kodi stores them when it closes, so the user's own are kept aside and put back by Restore
+        static readonly string[] SOUND = { "audiooutput.audiodevice", "DIRECTSOUND:default", "audiooutput.guisoundmode", "0", "audiooutput.streamsilence", "0" };
+        static string Beside(string name) { return Path.Combine(Path.GetDirectoryName(Cache.FILE), name); }
+        public static Process Start(string exe, string address)
+        {
+            Restore(); string own = Beside("kodi-mix.xml"), data = Path.Combine(Path.GetDirectoryName(exe), "portable_data"), set = Path.Combine(Directory.Exists(data) ? data : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Kodi"), "userdata", "guisettings.xml");
+            if (!File.Exists(set)) throw new IOException(L.T("Open Kodi once and choose its sound output, then try again.", "Apri Kodi una volta e scegli la sua uscita audio, poi riprova."));
+            Directory.CreateDirectory(Path.GetDirectoryName(own));
+            new XElement("restore", new XAttribute("file", set), XDocument.Load(set).Root.Elements("setting").Where(x => SOUND.Contains((string)x.Attribute("id")))).Save(Beside("kodi-restore.xml"));
+            new XElement("advancedsettings", new XAttribute("version", "1.0"), Enumerable.Range(0, SOUND.Length / 2).Select(i => new XElement("setting", new XAttribute("id", SOUND[2 * i]), SOUND[2 * i + 1]))).Save(own);
+            return Process.Start(new ProcessStartInfo(exe, PlayerArgs + Os.Quote("--settings=" + own) + " " + Players.KodiArgs(exe, address)) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) });
+        }
+        // Only with Kodi closed. If this app was stopped halfway, it is done before the next start
+        public static void Restore()
+        {
+            string kept = Beside("kodi-restore.xml"); if (!File.Exists(kept)) return;
+            XElement k = XElement.Load(kept); string set = (string)k.Attribute("file");
+            if (File.Exists(set))
+            {
+                XDocument d = XDocument.Load(set, LoadOptions.PreserveWhitespace);
+                foreach (XElement x in d.Root.Elements("setting").Where(x => SOUND.Contains((string)x.Attribute("id"))).ToList()) { XElement old = k.Elements().FirstOrDefault(o => (string)o.Attribute("id") == (string)x.Attribute("id")); if (old == null) x.Remove(); else x.ReplaceWith(old); }
+                string part = set + ".tmp"; d.Save(part); File.Copy(part, set, true); File.Delete(part);
+            }
+            File.Delete(kept);
+        }
+        // Closes Kodi and puts its settings back, even while the app is closing
+        public static void End(Process p)
+        {
+            new Thread(() => { try { if (!p.HasExited) { p.CloseMainWindow(); if (!p.WaitForExit(20000)) return; } Restore(); } catch (Exception) { } }).Start();   // what is left is put back before the next start
+        }
+        void Add(string method, string more) { lock (todo) todo.Enqueue(new string[] { method, more }); }
+        public void Do(uint what)
+        {
+            if (what == ASK_POSITION) asked = true;
+            else if (what == DO_PLAY || what == DO_PAUSE) Add("Player.PlayPause", ",\"play\":" + (what == DO_PLAY ? "true" : "false"));
+        }
+        public void Say(string text) { Add("GUI.ShowNotification", "\"title\":\"MIX Atmos\",\"displaytime\":4000,\"message\":\"" + text.Replace("\\", " ").Replace("\"", "'") + "\""); }
+
+        // Seconds in a reply, -1 if nothing is playing
+        public static double Time(string reply)
+        {
+            string t = Regex.Match(reply, "\"time\":\\{[^}]*\\}").Value.Replace("}", ","); Func<string, double> n = k => { double x; return double.TryParse(Regex.Match(t, "\"" + k + "\":(\\d+)").Groups[1].Value, out x) ? x : 0; };
+            return t == "" ? -1 : n("hours") * 3600 + n("minutes") * 60 + n("seconds") + n("milliseconds") / 1000;
+        }
+        static string Second(double s) { return ",\"value\":{\"time\":{\"hours\":" + (int)(s / 3600) + ",\"minutes\":" + (int)(s / 60) % 60 + ",\"seconds\":" + (int)s % 60 + ",\"milliseconds\":" + (int)(s * 1000) % 1000 + "}}"; }
+
+        void Run()
+        {
+            for (double end = Clock + 60; !stop && Clock < end; Thread.Sleep(300))
+            {
+                try { using (KodiLink.Line l = new KodiLink.Line(port)) { Follow(l); return; } }
+                catch (SocketException) { }   // still starting
+                catch (IOException) { break; }
+            }
+            if (!stop) tell(DISCONNECT, 0, 0);
+        }
+        void Follow(KodiLink.Line l)
+        {
+            const string TIME = ",\"properties\":[\"time\",\"speed\"]"; string r = "", id = null;
+            // The movie starts, so that the TV settles in Dolby Vision, then it goes back and waits for the sound
+            while (!stop) { id = l.Player(); r = id == null ? "" : l.Ask("Player.GetProperties", id + TIME); if (Time(r) > 3 && KodiLink.Value(r, "speed") == "1") break; Thread.Sleep(50); }
+            if (stop) return; string ASK = id + TIME;
+            l.Ask("Player.PlayPause", id + ",\"play\":false"); l.Ask("Player.Seek", id + Second(from));
+            for (double end = Clock + 15; !stop && Clock < end; Thread.Sleep(50)) { r = l.Ask("Player.GetProperties", ASK); if (KodiLink.Value(r, "speed") == "0" && Math.Abs(Time(r) - from) < 2) break; }
+            Thread.Sleep(300); if (stop) return; double last = Time(l.Ask("Player.GetProperties", ASK)), seen = 0, before = Clock; bool moving = false; int gone = 0;
+            tell(STATE, 0, 0); tell(PLAYMODE, -1, 0);
+            while (!stop)
+            {
+                string[] job = null; lock (todo) if (todo.Count > 0) job = todo.Dequeue();
+                if (job != null) l.Ask(job[0], (job[0].StartsWith("Player.") ? id : "") + job[1]);
+                r = l.Ask("Player.GetProperties", ASK); double now = Clock, t = Time(r), at = Math.Max(before, now - 0.05), jump = t - last; at = (at + now) / 2; before = now;
+                if (t < 0) { if (++gone > 40) break; Thread.Sleep(50); continue; }
+                gone = 0;
+                if (KodiLink.Value(r, "speed") != "1")
+                {
+                    if (moving) { moving = false; tell(PLAYMODE, -1, 0); }
+                    if (Math.Abs(jump) > 0.3) tell(SEEK, t, now);
+                    last = t; if (asked) { asked = false; tell(POSITION, t, now); }
+                    Thread.Sleep(20); continue;
+                }
+                if (jump != 0)
+                {
+                    if (Math.Abs(moving ? jump - (at - seen) : jump) > 0.5) tell(SEEK, t, at);
+                    if (!moving) { moving = true; tell(PLAYMODE, t, at); } else tell(POSITION, t, at);
+                    last = t; seen = at;
+                }
+                else if (moving && now - seen > 0.8) { moving = false; tell(PLAYMODE, -1, 0); }   // waiting for data
+                Thread.Sleep(moving && jump != 0 ? 150 : 3);
+                if (jump != 0) before = Clock;
+            }
+            if (!stop) tell(DISCONNECT, 0, 0);
         }
     }
 }
