@@ -182,6 +182,50 @@ namespace MovieQualityChecker
     }
 
 #if !LINUX
+    // Kodi cannot be started on a given audio track: it is asked to switch once the movie plays, through the port it opens for programs on this PC
+    public static class KodiLink
+    {
+        public const int PORT = 9090;
+        static string Ask(int port, string method, string more)
+        {
+            try
+            {
+                using (TcpClient c = new TcpClient("127.0.0.1", port))
+                {
+                    NetworkStream n = c.GetStream(); n.ReadTimeout = 3000; List<byte> got = new List<byte>(); byte[] b = Encoding.ASCII.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"" + method + "\",\"params\":{\"playerid\":1," + more + "}}"); n.Write(b, 0, b.Length); b = new byte[65536];
+                    while (true)
+                    {
+                        int k = n.Read(b, 0, b.Length); if (k == 0) return ""; got.AddRange(b.Take(k)); string s = Encoding.UTF8.GetString(got.ToArray());
+                        if (s.Contains("\"id\":7") && s.Count(x => x == '{') == s.Count(x => x == '}')) return s;
+                    }
+                }
+            }
+            catch (SocketException) { return ""; }
+            catch (IOException) { return ""; }
+        }
+        static string Value(string json, string key) { return Regex.Match(json, "\"" + key + "\":\"?([^\",}]*)").Groups[1].Value; }
+        // Number of the track for Kodi, -1 if not found. Same order as in the file; on discs Kodi may list fewer or more tracks: then same language, format and channels
+        public static int Pick(string reply, List<Track> tracks, Track want)
+        {
+            Match all = Regex.Match(reply, "\"audiostreams\":\\[(.*?)\\](,\"|\\})"); if (!all.Success) return -1;
+            List<string> l = Regex.Matches(all.Groups[1].Value, "\\{[^{}]*\\}").Cast<Match>().Select(m => m.Value).ToList(); int at = tracks.IndexOf(want);
+            if (l.Count == tracks.Count && at >= 0) return at;
+            return l.FindIndex(x => { string lang = Value(x, "language"); return (Scanner.Norm(lang) == want.Lang || lang == want.Lang) && Value(x, "codec").StartsWith(want.Codec) && Value(x, "channels") == want.Ch.ToString(); });
+        }
+        // false if Kodi has not switched within the given seconds
+        public static bool SetAudio(int port, List<Track> tracks, Track want, int seconds)
+        {
+            for (DateTime end = DateTime.UtcNow.AddSeconds(seconds); DateTime.UtcNow < end; Thread.Sleep(700))
+            {
+                string r = Ask(port, "Player.GetProperties", "\"properties\":[\"audiostreams\",\"currentaudiostream\",\"time\"]"), time = Regex.Match(r, "\"time\":\\{[^}]*\\}").Value;
+                if (!Regex.IsMatch(time, "\"(seconds|minutes|hours)\":[1-9]")) continue;   // not playing yet
+                int k = Pick(r, tracks, want); if (k < 0) return false;
+                if (Value(Regex.Match(r, "\"currentaudiostream\":\\{[^}]*\\}").Value, "index") == k.ToString()) return true;
+                Ask(port, "Player.SetAudioStream", "\"stream\":" + k);
+            }
+            return false;
+        }
+    }
     // Lets Kodi see a Dolby Vision that the MKV does not declare: serves the movie to this PC only, adding the declaration on the way. The file is never changed
     public static class Declared
     {
@@ -490,7 +534,7 @@ namespace MovieQualityChecker
         public static string[] Excluded = new string[0];
         public static bool Hidden(string p) { return Excluded.Any(x => Under(p, x)); }
         // List columns: id (three letter code for languages) and width, in order. Always replaced as a whole
-        public static readonly KeyValuePair<string, int>[] DefaultColumns = "film:245 tipo:72 ita:208 eng:208 rus:208 altre:100 video:100 hdr:125 dim:82 cartella:200".Split(' ')
+        public static readonly KeyValuePair<string, int>[] DefaultColumns = "film:245 tipo:72 hdr:140 ita:208 eng:208 rus:208 altre:100 video:100 dim:82 cartella:200".Split(' ')
             .Select(c => new KeyValuePair<string, int>(c.Split(':')[0], int.Parse(c.Split(':')[1]))).ToArray();
         public static KeyValuePair<string, int>[] Columns = DefaultColumns;
         public static readonly string[] BASE = { "film", "tipo", "altre", "video", "hdr", "dim", "cartella", "prova" };
@@ -507,6 +551,11 @@ namespace MovieQualityChecker
             }
             if (c.Count == 0) return;
             if (c.All(x => x.Key != "film")) c.Insert(0, DefaultColumns[0]);
+            // Up to 0.6.7 the HDR column came after the video one: moved once, unless the user has chosen another order
+            if (root.Attribute("hdr") == null && string.Join(" ", c.Select(x => x.Key).Where(x => !IsLang(x) && x != "prova").ToArray()) == "film tipo altre video hdr dim cartella")
+            {
+                KeyValuePair<string, int> hdr = c.First(x => x.Key == "hdr"); c.Remove(hdr); c.Insert(c.FindIndex(x => x.Key == "tipo") + 1, hdr);
+            }
             Columns = c.ToArray();
         }
         // An index entry moved by the app stays in the index with its new path
@@ -602,7 +651,7 @@ namespace MovieQualityChecker
             lock (saving) try
             {
                 XElement r;
-                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
+                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 1), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
                     e.Value.Tracks.Select(t => new XElement("t", new XAttribute("l", t.Lang), new XAttribute("c", t.Codec), new XAttribute("p", t.Profile), new XAttribute("n", t.Title),
                         new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null, t.Set ? new XAttribute("u", 1) : null)))));
                 Directory.CreateDirectory(Path.GetDirectoryName(FILE));
@@ -1455,14 +1504,8 @@ namespace MovieQualityChecker
             ToolStripMenuItem spoken = new ToolStripMenuItem(); menu.Items.Insert(4, spoken);
             menu.Opening += (s, e) => FillLanguageMenu(spoken);
 #if !LINUX
-            ToolStripMenuItem mix = new ToolStripMenuItem(L.T("Open with the Atmos MIX  (not an original track)", "Apri con il MIX Atmos  (non \u00e8 una traccia originale)")); menu.Items.Insert(1, mix);
-            menu.Opening += (s, e) => FillMixMenu(mix);
-            ToolStripItem kodi = new ToolStripMenuItem("", null, (s, e) => { List<Film> l = Sel(); if (l.Count == 1) OpenKodi(l[0]); }); menu.Items.Insert(1, kodi);
-            menu.Opening += (s, e) =>
-            {
-                List<Film> l = Sel(); kodi.Visible = l.Count == 1 && l[0].Dv != "" && l[0].Err == null; if (!kodi.Visible) return;
-                kodi.Enabled = l[0].DvOnWindows || l[0].DvAdded; kodi.Text = L.T("Open in Dolby Vision with Kodi", "Apri in Dolby Vision con Kodi") + (l[0].DvAdded ? L.T("  (keep this app open while it plays)", "  (tieni aperta questa app durante il film)") : kodi.Enabled ? "" : L.T("  (this version does not work)", "  (questa versione non funziona)"));
-            };
+            ToolStripMenuItem how = new ToolStripMenuItem(L.T("Choose how to open it", "Scegli come aprirlo")); menu.Items.Insert(1, how);
+            menu.Opening += (s, e) => FillOpenMenu(how);
 #endif
             menu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem columns = new ToolStripMenuItem(L.T("Columns", "Colonne")); menu.Items.Add(columns);
@@ -2482,7 +2525,7 @@ namespace MovieQualityChecker
         }
 #if !LINUX
         // A Kodi that is already open takes no new movie: it is asked to close first, never forced
-        void OpenKodi(Film f)
+        void OpenKodi(Film f, Track track)
         {
             string name = "Movie quality checker", exe = Cache.Kodi;
             if (!File.Exists(exe))
@@ -2505,19 +2548,33 @@ namespace MovieQualityChecker
                 if (what == null) throw new Exception(L.T("This file has no room for the Dolby Vision declaration: it can only play in HDR10.", "In questo file non c'\u00e8 spazio per la dichiarazione Dolby Vision: si pu\u00f2 vedere solo in HDR10."));
                 foreach (Process p in running) using (p) { p.CloseMainWindow(); if (!p.WaitForExit(20000)) throw new Exception(L.T("Kodi did not close: close it yourself and try again.", "Kodi non si \u00e8 chiuso: chiudilo tu e riprova.")); }
                 Process.Start(new ProcessStartInfo(exe, Players.KodiArgs(exe, what)) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) });
-            }).ContinueWith(t => { if (IsDisposed) return; Cursor = Cursors.Default; if (t.IsFaulted) MessageBox.Show(this, t.Exception.GetBaseException().Message, name); }, TaskScheduler.FromCurrentSynchronizationContext());
+            }).ContinueWith(t =>
+            {
+                if (IsDisposed) return; Cursor = Cursors.Default;
+                if (t.IsFaulted) { MessageBox.Show(this, t.Exception.GetBaseException().Message, name); return; }
+                if (track == null) return;
+                // No message box here: it would take the screen from the movie
+                Task.Factory.StartNew(() => KodiLink.SetAudio(KodiLink.PORT, f.Tracks, track, 120), TaskCreationOptions.LongRunning).ContinueWith(a => { if (!IsDisposed && !a.Result) lblStatus.Text = L.T("Kodi did not take the audio track: choose it in Kodi.", "Kodi non ha accettato la traccia audio: sceglila in Kodi."); }, TaskScheduler.FromCurrentSynchronizationContext());
+            }, TaskScheduler.FromCurrentSynchronizationContext());
         }
-        // One entry for each language without its own 3D audio, in movies with an original TrueHD Atmos track
-        void FillMixMenu(ToolStripMenuItem item)
+        // Dolby Vision in Kodi with the best track of each language, then the Atmos MIX for the languages without their own 3D audio
+        void FillOpenMenu(ToolStripMenuItem item)
         {
-            List<Film> sel = Sel(); Film f = sel.Count == 1 ? sel[0] : null; item.DropDownItems.Clear();
-            List<Track> dubs = f == null || f.IsAudio || f.Err != null ? new List<Track>() : Mix.Dubs(f.Tracks);
-            item.Enabled = !Busy && probe != null && mixing == null && dubs.Count > 0;
-            Func<string, string> spoken = l => L.It ? Title(l).ToLower() : Title(l);
-            foreach (Track t in dubs.OrderByDescending(x => x.Lang == L.T("eng", "ita")).ThenBy(x => Title(x.Lang), StringComparer.CurrentCultureIgnoreCase))
+            List<Film> sel = Sel(); Film f = sel.Count == 1 && !sel[0].IsAudio && sel[0].Err == null ? sel[0] : null; ToolStripItemCollection to = item.DropDownItems; to.Clear(); item.Enabled = f != null && (f.Dv != "" || Mix.Dubs(f.Tracks).Count > 0); if (!item.Enabled) return;
+            Func<string, string> spoken = l => l == "" ? L.T("language not stated", "lingua non indicata") : L.It ? Title(l).ToLower() : Title(l);
+            Func<IEnumerable<Track>, IEnumerable<Track>> sorted = l => l.OrderByDescending(x => x.Lang == L.T("eng", "ita")).ThenByDescending(x => x.Lang == "eng").ThenByDescending(x => x.Is3D).ThenBy(x => Title(x.Lang), StringComparer.CurrentCultureIgnoreCase);
+            if (f.Dv != "" && !f.DvOnWindows && !f.DvAdded) to.Add(L.T("Dolby Vision: this version does not work from Windows", "Dolby Vision: questa versione non funziona da Windows")).Enabled = false;
+            else if (f.Dv != "")
+            {
+                foreach (Track t in sorted(f.Tracks.Where(x => !x.Extra).Select(x => x.Lang).Distinct().Select(f.Best))) { Track track = t; to.Add("Dolby Vision + " + spoken(t.Lang) + ": " + t.Label, null, (s, e) => OpenKodi(f, track)); }
+                if (to.Count == 0) to.Add("Dolby Vision", null, (s, e) => OpenKodi(f, null));
+                if (f.DvAdded) to.Add(L.T("(keep this app open while it plays)", "(tieni aperta questa app durante il film)")).Enabled = false;
+            }
+            if (to.Count > 0 && Mix.Dubs(f.Tracks).Count > 0) to.Add(new ToolStripSeparator());
+            foreach (Track t in sorted(Mix.Dubs(f.Tracks)))
             {
                 string lang = t.Lang;
-                item.DropDownItems.Add(string.Format(L.T("{0} voices + {1} Atmos objects", "Voci in {0} + oggetti Atmos in {1}"), spoken(lang), spoken(Mix.Objects(f.Tracks).Lang)), null, (s, e) => OpenMix(f, lang, 0));
+                to.Add(string.Format(L.T("Atmos MIX: {0} voices + {1} Atmos objects", "MIX Atmos: voci in {0} + oggetti Atmos in {1}"), spoken(lang), spoken(Mix.Objects(f.Tracks).Lang)) + (f.Dv != "" ? L.T("  (no Dolby Vision)", "  (senza Dolby Vision)") : ""), null, (s, e) => OpenMix(f, lang, 0)).Enabled = !Busy && probe != null && mixing == null;
             }
         }
         MixWindow mixing;

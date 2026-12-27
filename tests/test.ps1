@@ -57,7 +57,7 @@ if ($reopened) {
     $lv = Get-F 'lv'
     Check ((($lv.Columns | ForEach-Object { $_.Name }) -join ' ') -eq 'film hdr tipo ita eng fra altre video dim cartella') 'same columns after reopening'
     Call 'ResetColumns' @()
-    Check ((($lv.Columns | ForEach-Object { $_.Name }) -join ' ') -eq 'film tipo ita eng rus altre video hdr dim cartella') 'reset columns'
+    Check ((($lv.Columns | ForEach-Object { $_.Name }) -join ' ') -eq 'film tipo hdr ita eng rus altre video dim cartella') 'reset columns'
     function Get-Tip($col) {
         $b = $lv.Items[0].SubItems[$lv.Columns[$col].Index].Bounds
         $ev = New-Object Windows.Forms.MouseEventArgs([Windows.Forms.MouseButtons]::None, 0, ($b.X + 3), ($b.Y + 3), 0)
@@ -137,6 +137,14 @@ function Test-Pure {
     Check ($now.Length -eq $was.Length -and $hex.EndsWith('1F-43-B6-75-80') -and $hex.Contains('41-E7-10-00-00-04-64-76-76-43-41-ED-10-00-00-18-01-00-10-35-10-00')) 'undeclared Dolby Vision: declaration added, nothing else moves'
     Check ($null -eq $De::Declare([byte[]](& $mkv 20), '8.1 ?') -and $null -eq $De::Declare($was, '?') -and $null -eq $De::Declare($now, '8.1 ?') -and $null -eq $De::Declare([byte[]]$was[0..30], '8.1 ?') -and $null -eq $De::Declare((New-Object byte[] 50), '8.1 ?')) 'undeclared Dolby Vision: no room, unknown profile, already declared, cut or foreign file'
     $grey = & $onWin '8.1 ?'; $grey.FullPath = 'C:\x\a.mkv'; $other = & $onWin '8.1 ?'; $other.FullPath = 'C:\x\a.mp4'; Check ($grey.DvAdded -and -not $other.DvAdded -and -not (& $onWin '8.1').DvAdded) 'undeclared Dolby Vision: only in MKV files'
+    $two = [MovieQualityChecker.Track[]]@(1..2 | ForEach-Object { $k = New-Object MovieQualityChecker.Track; $k.Lang = @('', 'eng', 'ita')[$_]; $k.Codec = @('', 'truehd', 'ac3')[$_]; $k.Ch = @(0, 8, 6)[$_]; $k })
+    $kodi = { param($more) '{"id":7,"result":{"audiostreams":[{"channels":8,"codec":"truehd_atmos","index":0,"language":"en","name":"English [Atmos]"},' + $more + '{"channels":6,"codec":"ac3","index":1,"language":"it","name":"Italian"}],"currentaudiostream":{"index":0}}}' }
+    $Kl = [MovieQualityChecker.KodiLink]
+    Check ($Kl::Pick((& $kodi ''), $two, $two[1]) -eq 1 -and $Kl::Pick((& $kodi '{"channels":6,"codec":"ac3","index":1,"language":"en","name":"core"},'), $two, $two[1]) -eq 2 -and $Kl::Pick('', $two, $two[1]) -eq -1) 'Kodi: number of the chosen audio track, also when Kodi lists more tracks'
+    $load = $Ca.GetMethod('LoadColumns', [Reflection.BindingFlags]'Static,NonPublic'); $cols = { param($v, $names) $e = [Xml.Linq.XElement]::Parse("<cache $v>" + (-join ($names -split ' ' | ForEach-Object { "<col n=`"$_`" w=`"90`"/>" })) + '</cache>'); [void]$load.Invoke($null, @($e.PSObject.BaseObject)); ($Ca::Columns | ForEach-Object { $_.Key }) -join ' ' }
+    $old = 'film tipo ita eng altre video hdr dim cartella'; $mine = 'film ita hdr tipo altre video dim cartella'; $before = $Ca::Columns
+    Check ((& $cols '' $old) -eq 'film tipo hdr ita eng altre video dim cartella' -and (& $cols 'hdr="1"' $old) -eq $old -and (& $cols '' $mine) -eq $mine) 'HDR column moved after the type once, never when the user chose the order'
+    $Ca::Columns = $before
     $Mx = [MovieQualityChecker.Mix]; function New-Track($l, $c, $n, $p = '') { $k = New-Object MovieQualityChecker.Track; $k.Lang = $l; $k.Codec = $c; $k.Ch = $n; $k.Profile = $p; $k }
     $atmos = New-Track eng truehd 8 'Dolby TrueHD + Dolby Atmos'; $list = [MovieQualityChecker.Track[]]@($atmos, (New-Track ita ac3 6), (New-Track ita eac3 6), (New-Track fra aac 2), (New-Track ger ac3 6), (New-Track ger truehd 8 'Dolby TrueHD + Dolby Atmos'), (New-Track eng ac3 6))
     $dubs = @($Mx::Dubs($list)); Check ($Mx::Objects($list) -eq $atmos -and $dubs.Count -eq 1 -and $dubs[0].Lang -eq 'ita' -and $dubs[0].Codec -eq 'eac3') 'MIX: offered for the languages without their own Atmos, with their best track'
