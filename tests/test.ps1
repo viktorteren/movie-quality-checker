@@ -335,7 +335,24 @@ function Test-Scenes {
     $lv = Get-F 'lv'
     Check ($lv.Columns.ContainsKey('prova') -and (Get-F 'sceneList').Items.Count -ge 1 -and $lv.SelectedItems.Count -eq 1) 'column added and scenes listed for the selected movie'
     Check (@(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'MovieQualityChecker-*').Count -eq $before) 'temporary folder deleted'
-    $lv.Items[0].Selected = $false
+
+    # the queue stays open: movies added while one is being analysed, each only once
+    foreach ($x in 61, 62) { ffmpeg -v error -y -f lavfi -i $expr.Replace('d=60', "d=$x") -c:a flac "$d\more$x.mkv" }
+    Call 'AddToIndex' @([string[]]@($d), $null, $false)
+    $null = Step-Win { (Get-F 'films').Count -eq 3 -and $null -eq (Get-F 'worker') }
+    function Select-Only($like) { foreach ($i in $lv.Items) { $i.Selected = $i.Tag.Name -like $like } }
+    function Get-Done { @((Get-F 'films') | Where-Object { $_.Name -like 'more*' -and $_.Scenes }).Count }
+    Select-Only 'more61*'; Call 'FindScenes' @(); Select-Only 'more*'; Call 'FindScenes' @(); Call 'FindScenes' @()
+    $waiting = (Get-F 'soundIndex') + (Get-F 'soundQueue').Count
+    $el = Step-Win { $null -eq (Get-F 'analysis') } 40
+    Check ($waiting -eq 2 -and $el -ge 0 -and (Get-Done) -eq 2 -and (Get-F 'soundDone') -eq 2) "queue: the second movie added while the first runs, once ($waiting, ${el}s)"
+    Select-Only 'more*'; Call 'FindScenes' @(); Call 'StopAnalysis' @()
+    $el = Step-Win { $null -eq (Get-F 'analysis') } 20
+    Check ($el -ge 0 -and (Get-F 'soundQueue').Count -eq 0 -and (Get-F 'soundDone') -lt 2 -and -not (Get-F 'soundPanel').Visible) 'queue: Cancel stops the movie and empties the queue'
+    Select-Only 'more62*'; Call 'FindScenes' @()
+    $el = Step-Win { $null -eq (Get-F 'analysis') } 40
+    Check ($el -ge 0 -and (Get-F 'soundDone') -eq 1) 'queue: starts again after Cancel'
+    foreach ($i in $lv.Items) { $i.Selected = $false }
     Close-Win
 }
 
