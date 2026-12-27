@@ -16,7 +16,7 @@ The executable is not signed, so Windows may show a warning the first time. If y
 ## What it does
 
 - **Audio:** Atmos by language, DTS:X, 7.1 and 5.1, with the bitrate of each track and whether it is lossless or lossy. Sort by 3D audio first or by fidelity first. If a file does not state the language of a track, set it with a right click (the file itself is not changed).
-- **Video:** Dolby Vision with its profile and, for profile 7, the FEL or MEL layer; HDR10+, HDR10, HLG, SDR; declared peak brightness.
+- **Video:** Dolby Vision with its profile and, for profile 7, the FEL or MEL layer; HDR10+, HDR10, HLG, SDR; declared peak brightness. On Windows a mark tells whether that Dolby Vision version can [really reach your TV](#getting-the-best-out-of-movies-on-windows).
 - **Type:** Blu-ray folders (BDMV), remuxes, rips, WEB. Folders are recognised by their content, the other types by the file name.
 - **Music:** separate audio files in Atmos or DTS:X.
 - **Misleading names:** flags files whose name promises Atmos or DTS:X when the tracks do not have it.
@@ -31,6 +31,40 @@ The executable is not signed, so Windows may show a warning the first time. If y
 - **Languages:** English, or Italian if that is the system language. Change it in the Options menu.
 
 Movies are moved only when you ask for it, and never over a file that already exists. They are deleted only after you confirm: to the Recycle Bin on the fixed disks of a Windows PC, for good on network drives, removable drives and Linux.
+
+## Getting the best out of movies on Windows
+
+Things that took a while to find out, and what the app does about them.
+
+### Real Dolby Vision from a PC
+
+Most Windows players turn Dolby Vision into HDR10 or SDR. There is an unofficial [test build of Kodi](https://github.com/dane-9/xbmc-windows-dv/releases) that sends real Dolby Vision to the TV, including the second layer (FEL) of 4K Blu-rays. It needs an NVIDIA card and a Dolby Vision TV on HDMI; a soundbar or receiver in between must let Dolby Vision through. The normal Kodi is not enough.
+
+Right-click a movie, then "Open in Dolby Vision with Kodi": the first time, choose the `kodi.exe` of that build. The mark in the video column says what to expect:
+
+| Mark | Dolby Vision | From Windows |
+|---|---|---|
+| ✓ | 5, 7 (FEL and MEL), 8.1, 8.4, 8.6 | Works with that build |
+| (✓) | One of those, but not declared by the file | Works only if opened from this app (MKV only, experimental) |
+| ✗ | Others, such as 10 (AV1) or 8.2 | Plays without Dolby Vision, usually in HDR10 |
+
+- **Undeclared Dolby Vision:** some files carry it but do not say so, and players ignore it. The app adds the missing declaration while Kodi reads the movie, without changing or copying the file. Keep the app open until the movie ends.
+- **No Dolby Vision logo on the TV?** Many TVs show it only when the signal changes. Stop the movie, wait a few seconds in the Kodi menu and start it again.
+- **Colours too strong?** TVs often keep a separate picture mode for Dolby Vision: while the movie plays, choose a cinema or dark one. Pink and green faces mean that something is really wrong.
+- The profile list was checked on test build 4 and may change in later ones.
+
+### HDR10+
+
+We have not found a Windows player that sends HDR10+ to the TV: MPC-BE and the Kodi build above send these movies as plain HDR10. If a movie has both HDR10+ and Dolby Vision, choose Dolby Vision.
+
+### Atmos and DTS:X
+
+- The player must send the original track untouched (passthrough or bitstreaming). MPC-BE and Kodi can both do it.
+- If only the original language has Atmos, the [Atmos MIX](#what-it-does) keeps your language and adds the 3D sounds of the original. It plays in MPC-BE, so it cannot be combined with Dolby Vision from Kodi.
+
+### IMAX versions
+
+IMAX in a file name is not an HDR format: some scenes are taller and fill more of the screen. The brightness and the Dolby Vision data can differ from the normal version, so compare the two before deleting one.
 
 ## Linux
 
@@ -60,7 +94,8 @@ Without a window: `MovieQualityChecker.exe "D:\Movies" -csv list.csv`
 ## Data and network
 
 - The index stays on your computer, in `%LOCALAPPDATA%\MovieQualityChecker` (on Linux `~/.local/share/MovieQualityChecker`).
-- At startup the app asks GitHub whether there is a new version, and updates only if you say yes. You can also check from the Options menu. The first time you analyse a TrueHD Atmos track it offers to download truehdd, if you do not have it. It makes no other network requests.
+- At startup the app asks GitHub whether there is a new version, and updates only if you say yes. You can also check from the Options menu. The first time you analyse a TrueHD Atmos track it offers to download truehdd, if you do not have it. It makes no other requests to the internet.
+- A movie with undeclared Dolby Vision is passed to Kodi through a random address that only this PC can reach, and only while the app is open.
 
 ## Credits
 
