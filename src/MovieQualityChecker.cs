@@ -24,7 +24,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.6.5.0")]
+[assembly: AssemblyVersion("0.6.6.0")]
 
 namespace MovieQualityChecker
 {
@@ -106,7 +106,8 @@ namespace MovieQualityChecker
 
     public class Track
     {
-        public string Lang = ""; public bool Guessed; public bool Extra;   // Extra = commentary or audio description
+        public string Lang = ""; public bool Guessed, Set, Extra;   // Set = language chosen by the user; Extra = commentary or audio description
+        public bool Unstated { get { return Lang == "" || Guessed || Set; } }   // the file does not say the language
         public string Codec = "", Profile = "", Title = ""; public int Ch, Kbps; public bool Measured; public int Stream;   // Stream: position among the audio streams (ffmpeg 0:a:N), not cached. Kbps = 0: not stated in the file; Measured: measured by us on a few points
 
         public bool Atmos { get { return Profile.IndexOf("Atmos", StringComparison.OrdinalIgnoreCase) >= 0; } }
@@ -142,8 +143,17 @@ namespace MovieQualityChecker
                 return Guessed ? s + " ?" : s;
             }
         }
-        public bool Lossless { get { return Codec == "truehd" || Codec == "flac" || Codec.StartsWith("pcm") || (Codec == "dts" && Profile.Contains("MA")); } }
-        public long Rank { get { return Score * 1000000L + Kbps; } }   // order: format first, then bitrate
+        public bool Lossless { get { return Codec == "truehd" || Codec == "mlp" || Codec == "flac" || Codec == "alac" || Codec.StartsWith("pcm") || (Codec == "dts" && Profile.Contains("MA")); } }
+        public string Quality { get { return Lossless ? L.T("lossless", "senza perdita") : L.T("lossy", "compressa"); } }
+        public string QualityHelp
+        {
+            get
+            {
+                return Label + "\n" + (Lossless ? L.T("Lossless: identical to the studio master.\nIts bitrate does not measure the quality and does not count in the order.", "Senza perdita: identica al master dello studio.\nIl bitrate non ne misura la qualit\u00e0 e non conta nell'ordine.")
+                    : L.T("Lossy: part of the sound was discarded to save space.\nWith the same format and channels, a higher bitrate is better.", "Compressa: una parte del suono \u00e8 stata scartata per occupare meno.\nA parit\u00e0 di formato e canali, un bitrate pi\u00f9 alto \u00e8 meglio."));
+            }
+        }
+        public long Rank { get { return Score * 1000000L + (Lossless ? 0 : Kbps); } }   // order: format first, then bitrate, which only means something for lossy tracks
         public int Score
         {
             get
@@ -159,7 +169,9 @@ namespace MovieQualityChecker
                     case "opus": c = 1; break;
                     default: c = Codec == "flac" || Codec.StartsWith("pcm") ? 7 : 0; break;
                 }
-                return (Atmos ? 2000 : DtsX ? 1000 : 0) + Ch * 10 + c;
+                // Lossless 3D, then lossless and lossy 3D in the order chosen in the options, then the other surround tracks; stereo is always last
+                int group = Is3D ? Lossless ? Atmos ? 6 : 5 : Cache.FidelityFirst ? 2 : 4 : Ch <= 2 ? 0 : Lossless ? 3 : 1;
+                return group * 1000 + Ch * 10 + c;
             }
         }
     }
@@ -332,6 +344,7 @@ namespace MovieQualityChecker
         const string STORED_ALL = "Tutto l'indice";   // value written in cache.xml, whatever the language (legacy Italian text)
         public static string Lang = "";   // "en", "it", "" = follow the system
         public static bool Advice = true;   // suggest a player for Atmos and DTS:X
+        public static volatile bool FidelityFirst;   // audio order: lossless surround before lossy 3D
         public static int InfoHeight = 150;   // height of the details below the list
         public static readonly List<string> Roots = new List<string>();   // folders and single files in the index, never one inside another
         public static readonly HashSet<string> FileRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // which of these are single files
@@ -419,8 +432,18 @@ namespace MovieQualityChecker
             lock (map)
             {
                 Film old; string scenes = map.TryGetValue(key, out old) && old.Scenes != null ? old.Scenes : f.Scenes;   // an analysis can finish while a scan holds older data
+                if (old != null && old.Tracks.Count == f.Tracks.Count)   // file read again: the languages chosen by the user stay, unless the file now states them
+                    for (int i = 0; i < f.Tracks.Count; i++)
+                        if (old.Tracks[i].Set && f.Tracks[i].Unstated) { f.Tracks[i].Lang = old.Tracks[i].Lang; f.Tracks[i].Guessed = false; f.Tracks[i].Set = true; }
                 map[key] = new Film { Tracks = f.Tracks, Video = f.Video, VideoEst = f.VideoEst, Hdr = f.Hdr, Dv = f.Dv, El = f.El, Nits = f.Nits, Gaps = f.Gaps, Scenes = scenes };
             }
+        }
+        // Language chosen by the user, "" = back to not stated. Only in the index: the file is never changed
+        public static void SetLang(Film f, int track, string lang)
+        {
+            lock (map)
+                foreach (Film x in new Film[] { f, f.Key == null ? null : Get(f.Key) })
+                    if (x != null && track < x.Tracks.Count) { Track t = x.Tracks[track]; t.Lang = lang; t.Guessed = false; t.Set = lang != ""; }
         }
         public static void SetScenes(string key, string scenes) { lock (map) { Film f; if (map.TryGetValue(key, out f)) f.Scenes = scenes; } }
         public static bool AnyScenes() { lock (map) return map.Values.Any(f => f.Scenes != null); }
@@ -435,7 +458,7 @@ namespace MovieQualityChecker
                 if (Environment.GetEnvironmentVariable("MQC_CACHE") == null && !File.Exists(FILE) && File.Exists(before)) { Directory.CreateDirectory(Path.GetDirectoryName(FILE)); File.Copy(before, FILE); }
                 if (!File.Exists(FILE)) return;
                 XElement r = XDocument.Load(FILE).Root;
-                Lang = (string)r.Attribute("lang") ?? ""; Advice = r.Attribute("noadvice") == null; InfoHeight = (int?)r.Attribute("info") ?? 150;
+                Lang = (string)r.Attribute("lang") ?? ""; Advice = r.Attribute("noadvice") == null; InfoHeight = (int?)r.Attribute("info") ?? 150; FidelityFirst = (string)r.Attribute("order") == "fidelity";
                 if (Lang != "en" && Lang != "it") Lang = "";
                 L.It = L.Pick(Lang);
                 LastRoot = (string)r.Attribute("last") ?? "";
@@ -452,7 +475,7 @@ namespace MovieQualityChecker
                 foreach (XElement f in r.Elements("f"))
                     map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("h"), Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Gaps = (string)f.Attribute("gap"), Scenes = (string)f.Attribute("sc"), Tracks = f.Elements("t").Select(t => new Track {
                         Lang = Scanner.Norm((string)t.Attribute("l")), Codec = (string)t.Attribute("c"), Profile = (string)t.Attribute("p"), Title = (string)t.Attribute("n"),
-                        Ch = (int)t.Attribute("ch"), Guessed = (bool)t.Attribute("g"), Extra = (bool)t.Attribute("x"), Kbps = (int?)t.Attribute("b") ?? 0, Measured = t.Attribute("m") != null }).ToList() };
+                        Ch = (int)t.Attribute("ch"), Guessed = (bool)t.Attribute("g"), Extra = (bool)t.Attribute("x"), Kbps = (int?)t.Attribute("b") ?? 0, Measured = t.Attribute("m") != null, Set = t.Attribute("u") != null }).ToList() };
             }
             catch { map.Clear(); Seen.Clear(); }   // broken cache: everything is read again
         }
@@ -462,9 +485,9 @@ namespace MovieQualityChecker
             lock (saving) try
             {
                 XElement r;
-                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
+                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), FidelityFirst ? new XAttribute("order", "fidelity") : null, Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
                     e.Value.Tracks.Select(t => new XElement("t", new XAttribute("l", t.Lang), new XAttribute("c", t.Codec), new XAttribute("p", t.Profile), new XAttribute("n", t.Title),
-                        new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null)))));
+                        new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null, t.Set ? new XAttribute("u", 1) : null)))));
                 Directory.CreateDirectory(Path.GetDirectoryName(FILE));
                 string tmp = FILE + "." + Process.GetCurrentProcess().Id + ".tmp";
                 new XDocument(r).Save(tmp);
@@ -539,7 +562,7 @@ namespace MovieQualityChecker
             {
                 if (f.Key == null) continue;
                 Film k = Cache.Get(f.Key);
-                if (k == null && !f.IsAudio && (k = Cache.Renamed(f.Key, bySize)) != null) Cache.Put(f.Key, k);   // for audio the name matters: it can tell the language
+                if (k == null && (k = Cache.Renamed(f.Key, bySize)) != null) { if (!f.IsAudio || k.Tracks.Any(t => t.Set)) Cache.Put(f.Key, k); else k = null; }   // for audio the name matters: it can tell the language, unless the user chose it
                 if (k != null) f.Fill(k);
             }
             if (stop()) return films;
@@ -1244,7 +1267,7 @@ namespace MovieQualityChecker
             lv.ColumnWidthChanged += (s, e) => { if (!laying) SaveWidth(lv.Columns[e.ColumnIndex]); };
             try { typeof(ListView).GetProperty("DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(lv, true, null); } catch { }
             lv.ContextMenuStrip = menu;
-            // Explains the acronyms when hovering the HDR column
+            // Explains the acronyms when hovering the HDR column, and lossless or lossy on the audio ones
             lv.MouseMove += (s, e) =>
             {
                 ListViewHitTestInfo h = lv.HitTest(e.Location); string text = "";
@@ -1252,6 +1275,7 @@ namespace MovieQualityChecker
                 {
                     int i = h.Item.SubItems.IndexOf(h.SubItem);
                     if (i >= 0 && i < lv.Columns.Count && lv.Columns[i].Name == "hdr") text = ((Film)h.Item.Tag).HdrHelp;
+                    else if (i >= 0 && i < lv.Columns.Count && Cache.IsLang(lv.Columns[i].Name)) { Track t = ((Film)h.Item.Tag).Best(lv.Columns[i].Name); if (t != null) text = t.QualityHelp; }
                 }
                 string cell = text == "" ? "" : h.Item.Index + "\n" + text;
                 if (cell != tipShown) { tipShown = cell; tip.SetToolTip(lv, text); }   // only when the cell changes, otherwise it flickers
@@ -1286,6 +1310,8 @@ namespace MovieQualityChecker
             ToolStripItem scenes = menu.Items.Add(L.T("Find scenes to test the speakers", "Trova le scene per provare l'impianto"), null, (s, e) => FindScenes());
             menu.Items.Remove(scenes); menu.Items.Insert(3, scenes);
             menu.Opening += (s, e) => { scenes.Enabled = !Busy && probe != null && Sel().Any(f => CanAnalyse(f) && !Queued(f)); scenes.Text = analysis == null ? L.T("Find scenes to test the speakers", "Trova le scene per provare l'impianto") : L.T("Find scenes to test the speakers  (add to the queue)", "Trova le scene per provare l'impianto  (metti in coda)"); };
+            ToolStripMenuItem spoken = new ToolStripMenuItem(); menu.Items.Insert(4, spoken);
+            menu.Opening += (s, e) => FillLanguageMenu(spoken);
             menu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem columns = new ToolStripMenuItem(L.T("Columns", "Colonne")); menu.Items.Add(columns);
             columns.DropDownItems.Add(L.T("Reset columns", "Ripristina le colonne"));   // there is always one item, so the submenu opens
@@ -1374,11 +1400,14 @@ namespace MovieQualityChecker
             ToolStripMenuItem suggest = new ToolStripMenuItem(L.T("Suggest a player for Atmos and DTS:X", "Consiglia un lettore per Atmos e DTS:X")) { CheckOnClick = true };
             suggest.Click += (s, e) => { Cache.Advice = suggest.Checked; Cache.Save(); };
             ToolStripMenuItem shownColumns = new ToolStripMenuItem(L.T("Columns", "Colonne"));
-            options.DropDownItems.Add(language); if (Os.Win) options.DropDownItems.Add(suggest); options.DropDownItems.Add(shownColumns);
+            ToolStripMenuItem order = new ToolStripMenuItem(L.T("Order of the audio tracks", "Ordine delle tracce audio"));
+            order.DropDownItems.Add(L.T("3D audio first", "Prima l'audio 3D"), null, (s, e) => { Cache.FidelityFirst = false; Cache.Save(); Rebuild(); });
+            order.DropDownItems.Add(L.T("Fidelity first  (lossless 7.1 and 5.1 before Atmos in DD+)", "Prima la fedelt\u00e0  (7.1 e 5.1 senza perdita prima dell'Atmos DD+)"), null, (s, e) => { Cache.FidelityFirst = true; Cache.Save(); Rebuild(); });
+            options.DropDownItems.Add(order); options.DropDownItems.Add(language); if (Os.Win) options.DropDownItems.Add(suggest); options.DropDownItems.Add(shownColumns);
             options.DropDownItems.Add(new ToolStripSeparator());
             options.DropDownItems.Add(L.T("Check for updates", "Controlla aggiornamenti"), null, (s, e) => CheckUpdate(true));
             shownColumns.DropDownItems.Add(L.T("Reset columns", "Ripristina le colonne"));   // there is always one item, so the submenu opens
-            options.DropDownOpening += (s, e) => { language.Enabled = !Busy && !moving; suggest.Checked = Cache.Advice; FillColumnsMenu(shownColumns); };
+            options.DropDownOpening += (s, e) => { language.Enabled = !Busy && !moving; suggest.Checked = Cache.Advice; ((ToolStripMenuItem)order.DropDownItems[0]).Checked = !Cache.FidelityFirst; ((ToolStripMenuItem)order.DropDownItems[1]).Checked = Cache.FidelityFirst; FillColumnsMenu(shownColumns); };
             bar.Items.Add(options); Controls.Add(bar); MainMenuStrip = bar;
 
             btnBrowse.Click += (s, e) => { string d = PickFolder(L.T("Folder with the movies to scan", "Cartella dei film da analizzare"), txtPath.Text); if (d != null) txtPath.Text = d; };
@@ -1557,10 +1586,9 @@ namespace MovieQualityChecker
                 case "rus": return L.T("Russian", "Russo");
             }
             System.Globalization.CultureInfo c = System.Globalization.CultureInfo.GetCultures(System.Globalization.CultureTypes.NeutralCultures).Where(x => x.ThreeLetterISOLanguageName == id).OrderBy(x => x.Name.Length).FirstOrDefault();
-            if (c == null) return id;
-            string name = L.It ? c.DisplayName : c.EnglishName;
-            return char.ToUpper(name[0]) + name.Substring(1);
+            return c == null ? id : CultureTitle(c);
         }
+        static string CultureTitle(System.Globalization.CultureInfo c) { string name = L.It ? c.DisplayName : c.EnglishName; return char.ToUpper(name[0]) + name.Substring(1); }
         static HashSet<string> ShownLangs() { return new HashSet<string>(Cache.Columns.Select(c => c.Key).Where(Cache.IsLang)); }
 
         void FillList()
@@ -1670,6 +1698,78 @@ namespace MovieQualityChecker
 
         void ResetColumns() { Cache.Columns = Cache.DefaultColumns; Cache.Save(); Rebuild(); }
 
+        List<string> KnownLangs() { return films.SelectMany(f => f.Tracks).Select(t => t.Lang).Concat(ShownLangs()).Where(Cache.IsLang).Distinct().OrderBy(Title, StringComparer.CurrentCultureIgnoreCase).ToList(); }
+
+        // Tracks whose language the file does not state. One movie: each of them; more movies: only those with a single one, so nothing is set by mistake
+        void FillLanguageMenu(ToolStripMenuItem item)
+        {
+            List<Film> sel = Sel(); bool blank = sel.Count > 1 && sel.Any(f => f.Tracks.Any(t => t.Lang == ""));
+            List<KeyValuePair<Film, int>> open = new List<KeyValuePair<Film, int>>();
+            foreach (Film f in sel)
+            {
+                List<int> n = Enumerable.Range(0, f.Tracks.Count).Where(i => blank ? f.Tracks[i].Lang == "" : f.Tracks[i].Unstated).ToList();
+                if (n.Count == 1 || sel.Count == 1) open.AddRange(n.Select(i => new KeyValuePair<Film, int>(f, i)));
+            }
+            item.DropDownItems.Clear(); item.Enabled = !Busy && open.Count > 0;
+            item.Text = L.T("Set the missing audio language", "Indica la lingua mancante dell'audio") + (sel.Count > 1 && open.Count > 0 ? "  (" + open.Count + " file" + (L.It || open.Count == 1 ? "" : "s") + ")" : "");
+            if (sel.Count > 1 || open.Count == 1) { AddLanguages(item, open); return; }
+            foreach (KeyValuePair<Film, int> x in open)
+            {
+                Track t = x.Key.Tracks[x.Value];
+                ToolStripMenuItem one = new ToolStripMenuItem(((x.Value + 1) + ".  " + (t.Lang == "" ? "?" : t.Lang) + "  " + t.Label + "  " + t.Title).Replace("&", "&&"));
+                AddLanguages(one, new List<KeyValuePair<Film, int>> { x }); item.DropDownItems.Add(one);
+            }
+        }
+        void AddLanguages(ToolStripMenuItem item, List<KeyValuePair<Film, int>> to)
+        {
+            if (to.Count == 0) return;
+            foreach (string code in KnownLangs())
+            {
+                string id = code;
+                item.DropDownItems.Add(new ToolStripMenuItem(Title(id), null, (s, e) => SetLanguage(to, id)) { Checked = to.All(x => x.Key.Tracks[x.Value].Lang == id) });
+            }
+            item.DropDownItems.Add(new ToolStripSeparator());
+            item.DropDownItems.Add(L.T("Another language...", "Altra lingua..."), null, (s, e) => { string id = AskLanguage(); if (id != "") SetLanguage(to, id); });
+            if (to.Any(x => x.Key.Tracks[x.Value].Set)) item.DropDownItems.Add(L.T("Not stated", "Non indicata"), null, (s, e) => SetLanguage(to, ""));
+        }
+        void SetLanguage(List<KeyValuePair<Film, int>> to, string id)
+        {
+            foreach (KeyValuePair<Film, int> x in to) Cache.SetLang(x.Key, x.Value, id);
+            Cache.Save(); Rebuild();
+        }
+
+        // Every language the system knows: name shown -> code
+        static SortedDictionary<string, string> AllLanguages()
+        {
+            SortedDictionary<string, string> all = new SortedDictionary<string, string>(StringComparer.CurrentCultureIgnoreCase);
+            foreach (var g in System.Globalization.CultureInfo.GetCultures(System.Globalization.CultureTypes.NeutralCultures).Where(c => c.Name != "" && Cache.IsLang(c.ThreeLetterISOLanguageName)).GroupBy(c => c.ThreeLetterISOLanguageName))
+                all[CultureTitle(g.OrderBy(c => c.Name.Length).First())] = g.Key;
+            return all;
+        }
+        // Code of a typed language: its name or its three letters; "" = not valid
+        static string LangCode(string text, IDictionary<string, string> all)
+        {
+            string id; text = text.Trim();
+            if (all.TryGetValue(text, out id)) return id;
+            id = Scanner.Norm(text); return text.Length == 3 && Cache.IsLang(id) ? id : "";
+        }
+        string AskLanguage()
+        {
+            SortedDictionary<string, string> all = AllLanguages();
+            using (Form d = new Form { Text = L.T("Audio language", "Lingua dell'audio"), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = new Font("Segoe UI", 9.5f) })
+            {
+                FlowLayoutPanel box = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Padding = new Padding(12) };
+                box.Controls.Add(new Label { AutoSize = true, Text = L.T("Choose a language, or type its name or its three-letter code:", "Scegli una lingua, oppure scrivi il nome o il codice di tre lettere:") });
+                ComboBox list = new ComboBox { Width = 360, MaxDropDownItems = 16 }; list.Items.AddRange(all.Keys.ToArray());
+                if (Os.Win) { list.AutoCompleteMode = AutoCompleteMode.SuggestAppend; list.AutoCompleteSource = AutoCompleteSource.ListItems; }
+                Button ok = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = "OK", DialogResult = DialogResult.OK, Enabled = false }, no = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = L.T("Cancel", "Annulla"), DialogResult = DialogResult.Cancel };
+                list.TextChanged += (s, e) => ok.Enabled = LangCode(list.Text, all) != "";
+                FlowLayoutPanel buttons = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink }; buttons.Controls.Add(ok); buttons.Controls.Add(no);
+                box.Controls.Add(list); box.Controls.Add(buttons); d.Controls.Add(box); d.AcceptButton = ok; d.CancelButton = no;
+                return d.ShowDialog(this) == DialogResult.OK ? LangCode(list.Text, all) : "";
+            }
+        }
+
         void FillColumnsMenu(ToolStripMenuItem menuItem)
         {
             menuItem.DropDownItems.Clear();
@@ -1681,7 +1781,7 @@ namespace MovieQualityChecker
             };
             foreach (string id in Cache.BASE) add(id);
             menuItem.DropDownItems.Add(new ToolStripSeparator());
-            foreach (string id in films.SelectMany(f => f.Tracks).Select(t => t.Lang).Concat(ShownLangs()).Where(Cache.IsLang).Distinct().OrderBy(Title, StringComparer.CurrentCultureIgnoreCase).ToList()) add(id);
+            foreach (string id in KnownLangs()) add(id);
             menuItem.DropDownItems.Add(new ToolStripSeparator());
             menuItem.DropDownItems.Add(L.T("Reset columns", "Ripristina le colonne"), null, (s, e) => ResetColumns());
         }
@@ -1865,7 +1965,7 @@ namespace MovieQualityChecker
             if (s[0].Err == null && s[0].ElHelp != "") sb.AppendLine("  " + s[0].ElHelp.Replace("\n", "\r\n  "));
             if (s[0].Err == null && s[0].LightText != "") sb.AppendLine(L.T("  Brightness: ", "  Luminosit\u00e0: ") + s[0].LightText);
             foreach (Track t in s[0].Tracks)
-                sb.AppendLine(string.Format("  {0,-5}{1,-32}{2}{3}", t.Lang == "" ? "?" : t.Lang, t.Label, t.Title, t.Extra ? L.T("   [commentary or audio description: not counted]", "   [commento o audiodescrizione: non conta]") : ""));
+                sb.AppendLine(string.Format("  {0,-5}{1,-32}{2,-15}{3}{4}", t.Lang == "" ? "?" : t.Lang, t.Label, t.Quality, t.Title, t.Extra ? L.T("   [commentary or audio description: not counted]", "   [commento o audiodescrizione: non conta]") : "") + (t.Set ? L.T("   [language set by you]", "   [lingua indicata da te]") : ""));
             if (s[0].Tracks.Any(t => t.Guessed)) sb.AppendLine(L.T("  ? = language not stated in the file, guessed from the track title or the file name", "  ? = lingua non dichiarata nel file, dedotta dal titolo della traccia o dal nome del file"));
             txtInfo.Text = sb.ToString();
         }

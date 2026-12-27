@@ -81,6 +81,19 @@ if ($reopened) {
 }
 
 function Test-Pure {
+    # quality order of the tracks, best first, with the two choices of the options
+    function Test-Order($name, $tracks) {
+        $rank = foreach ($x in $tracks) { $q = $x.Split('|'); $k = New-Object MovieQualityChecker.Track; $k.Codec = $q[0]; $k.Profile = $q[1]; $k.Ch = [int]$q[2]; $k.Kbps = [int]$q[3]; $k.Rank }
+        Check (($rank -join ' ') -eq (($rank | Sort-Object -Descending -Unique) -join ' ')) "order, $name"
+    }
+    $best = 'truehd|Dolby TrueHD + Dolby Atmos|8|3000', 'dts|DTS-HD MA + DTS:X|8|3900'; $plus = 'eac3|Dolby Digital Plus + Dolby Atmos|6|768'
+    $loss = 'dts|DTS-HD MA|8|3600', 'flac||8|1500', 'dts|DTS-HD MA|6|2100'; $rest = 'eac3||8|1536', 'eac3||8|768', 'opus||8|167', 'dts|DTS|6|1509', 'ac3||6|640', 'flac||2|900', 'aac||2|256'
+    Test-Order '3D audio first: DTS:X before Atmos in DD+, lossless 5.1 before lossy 7.1' ($best + $plus + $loss + $rest)
+    $Ca::FidelityFirst = $true; $Ca::Save(); $Ca::FidelityFirst = $false; $Ca::Load()
+    Test-Order 'fidelity first, kept by Save and Load: lossless surround before Atmos in DD+' ($best + $loss + $plus + $rest)
+    $Ca::FidelityFirst = $false; $Ca::Save()
+    $a = New-Object MovieQualityChecker.Track; $a.Codec = 'truehd'; $a.Ch = 8; $a.Kbps = 5000; $b = New-Object MovieQualityChecker.Track; $b.Codec = 'truehd'; $b.Ch = 8; $b.Kbps = 2500
+    Check ($a.Rank -eq $b.Rank -and $a.Quality -eq 'lossless') 'order: the bitrate does not count between lossless tracks'
     # language: default from the system, a saved choice wins
     Check ($Lg::Pick('', 'it') -and -not $Lg::Pick('', 'en') -and -not $Lg::Pick('', 'fr')) 'default language: Italian only on an Italian system'
     Check ($Lg::Pick('it', 'en') -and -not $Lg::Pick('en', 'it')) 'saved language wins over the system'
@@ -221,6 +234,22 @@ function Test-Watch {
     $lv.Columns['hdr'].DisplayIndex = 1; Call 'SaveOrder' @()
     $layout = ($Ca::Columns | ForEach-Object { $_.Key }) -join ' '
     Check ($layout -eq 'film hdr tipo ita eng fra altre video dim cartella') "columns reordered: $layout"
+    # language missing in the file: chosen from the context menu, kept when the file is read again and renamed
+    $item = New-Object Windows.Forms.ToolStripMenuItem
+    function Open-Menu($like) { foreach ($i in $lv.Items) { $i.Selected = $i.Tag.Name -like $like }; Call 'FillLanguageMenu' @($item.PSObject.BaseObject) }
+    function Get-Langs($like) { ((Get-F 'films') | Where-Object { $_.Name -like $like } | Sort-Object Name | ForEach-Object { $_.Tracks | ForEach-Object { $_.Lang + $(if ($_.Set) { '!' }) } }) -join ' ' }
+    Open-Menu 'lone.mkv'; Check (-not $item.Enabled) 'language: nothing to set when the file states it'
+    Open-Menu 'new.mkv'; $names = ($item.DropDownItems | ForEach-Object Text) -join '|'
+    Check ($item.Enabled -and $names -eq 'English|French|Italian|Russian||Another language...') "language menu: $names"
+    $item.DropDownItems[1].PerformClick(); $w.GetType().GetMethod('ReadAgain', $fl).Invoke($w, @()); $null = Step-Win { -not (Get-F 'worker') }
+    Check ((Get-Langs 'new.mkv') -eq 'fra!') 'language chosen: kept when the file is read again'
+    [IO.File]::Move("$R\B\new.mkv", "$R\B\new2.mkv"); $null = Step-Win { (Get-Names) -like '*new2.mkv*' }
+    Check ((Get-Langs 'new2.mkv') -eq 'fra!') 'language chosen: kept when the file is renamed'
+    [IO.File]::Move("$R\B\new2.mkv", "$R\B\new.mkv"); $null = Step-Win { (Get-Names) -notlike '*new2.mkv*' }
+    Open-Menu 'new.mkv'; $item.DropDownItems[$item.DropDownItems.Count - 1].PerformClick(); Check ((Get-Langs 'new.mkv') -eq '') 'language back to not stated'
+    Open-Menu '*.mkv'; Check ($item.Text -match '\((\d+) files\)' -and [int]$Matches[1] -ge 4) "language of more files together: $($item.Text)"
+    $all = $T.GetMethod('AllLanguages', ([Reflection.BindingFlags]'Static,NonPublic')).Invoke($null, @()); $code = { param($x) $T.GetMethod('LangCode', ([Reflection.BindingFlags]'Static,NonPublic')).Invoke($null, @($x, $all)) }
+    Check ((& $code 'japanese') -eq 'jpn' -and (& $code 'GER') -eq 'deu' -and (& $code 'und') -eq '' -and (& $code 'nonsense') -eq '') "typed language: name or code, $($all.Count) known"
     Close-Win
 
     [IO.File]::Move("$R\C\lone.mkv", "$R\C\lone renamed.mkv")

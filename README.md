@@ -15,7 +15,7 @@ The executable is not signed, so Windows may show a warning the first time. If y
 
 ## What it does
 
-- **Audio:** Atmos by language, DTS:X, 7.1 and 5.1, with the bitrate of each track.
+- **Audio:** Atmos by language, DTS:X, 7.1 and 5.1, with the bitrate of each track and whether it is lossless or lossy. Sort by 3D audio first or by fidelity first. If a file does not state the language of a track, set it with a right click (the file itself is not changed).
 - **Video:** Dolby Vision with its profile and, for profile 7, the FEL or MEL layer; HDR10+, HDR10, HLG, SDR; declared peak brightness.
 - **Type:** Blu-ray folders (BDMV), remuxes, rips, WEB. Folders are recognised by their content, the other types by the file name.
 - **Music:** separate audio files in Atmos or DTS:X.
