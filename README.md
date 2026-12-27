@@ -1,42 +1,40 @@
-<p align="center"><img src="assets/logo.png" width="128" alt="Logo di Movie quality checker"></p>
+<p align="center"><img src="assets/logo.png" width="128" alt="Movie quality checker logo"></p>
 
 # Movie quality checker
 
-Quali film della tua libreria hanno davvero il Dolby Atmos, e in che lingua? Movie quality checker legge le tracce dei file, non il nome, e li divide in elenchi per audio e per qualità video.
+Which movies in your library really have Dolby Atmos, and in which language? Movie quality checker reads the tracks inside the files, not the file names, and sorts them into lists by audio and video quality.
 
-*A small Windows and Linux app that sorts your movie library by what the files really contain: Atmos and DTS:X per language, 7.1, 5.1, Dolby Vision, HDR10+. The interface is in Italian.*
+![The Movie quality checker window](assets/screenshot.png)
 
-![La finestra di Movie quality checker](assets/schermata.png)
+*The movies and values in the screenshot are sample data.*
 
-*Nella schermata i film e i loro dati sono di esempio.*
-
-## Scarica
+## Download
 
 | | |
 |---|---|
-| [**MovieQualityChecker-portatile.zip**](https://github.com/viktorteren/movie-quality-checker/releases/latest/download/MovieQualityChecker-portatile.zip) | Windows 10 e 11, con tutto dentro: estrai e fai doppio clic su `MovieQualityChecker.exe` |
-| [**MovieQualityChecker.exe**](https://github.com/viktorteren/movie-quality-checker/releases/latest/download/MovieQualityChecker.exe) | Solo l'app, per chi ha già ffmpeg (`winget install Gyan.FFmpeg`) |
+| [**MovieQualityChecker-portable.zip**](https://github.com/viktorteren/movie-quality-checker/releases/latest/download/MovieQualityChecker-portable.zip) | Windows 10 and 11, everything included: extract it and double-click `MovieQualityChecker.exe` |
+| [**MovieQualityChecker.exe**](https://github.com/viktorteren/movie-quality-checker/releases/latest/download/MovieQualityChecker.exe) | The app alone, if you already have ffmpeg (`winget install Gyan.FFmpeg`) |
 
-L'eseguibile non è firmato: al primo avvio Windows può mostrare un avviso. Se preferisci, [compilalo da te](#compilare).
+The executable is not signed, so Windows may show a warning the first time. If you prefer, [build it yourself](#build).
 
-## Che cosa fa
+## What it does
 
-- **Audio:** Atmos in italiano, in inglese, in russo o in altre lingue, DTS:X, 7.1, 5.1, con il bitrate di ogni traccia.
-- **Video:** Dolby Vision con il profilo e, nel profilo 7, il livello FEL o MEL; HDR10+, HDR10, HLG, SDR; luminosità di picco dichiarata.
-- **Tipo:** cartelle Blu-ray (BDMV), remux, rip, WEB. Le cartelle si riconoscono dal contenuto, gli altri tipi dal nome del file.
-- **Musica:** file audio separati in Atmos o DTS:X.
-- **Nomi sbagliati:** segnala i file che nel nome promettono Atmos o DTS:X e non ce l'hanno.
-- **Indice che si aggiorna da solo:** un file spostato o rinominato si riconosce da dimensione e data, senza rileggerlo.
-- **Colonne a scelta:** tasto destro, "Colonne", per toglierle o aggiungerne una per ogni lingua trovata; si riordinano trascinando le intestazioni.
-- **Ricerca:** in basso, per nome, anche con più parole in qualsiasi ordine (Ctrl+F).
-- **Cartelle escluse:** tasto destro su una sottocartella per lasciarla fuori dall'indice, o per riprenderla.
-- **Riproduzione:** doppio clic o trascinamento in MPC-BE; se non c'è, si apre il programma predefinito.
+- **Audio:** Atmos by language, DTS:X, 7.1 and 5.1, with the bitrate of each track.
+- **Video:** Dolby Vision with its profile and, for profile 7, the FEL or MEL layer; HDR10+, HDR10, HLG, SDR; declared peak brightness.
+- **Type:** Blu-ray folders (BDMV), remuxes, rips, WEB. Folders are recognised by their content, the other types by the file name.
+- **Music:** separate audio files in Atmos or DTS:X.
+- **Misleading names:** flags files whose name promises Atmos or DTS:X when the tracks do not have it.
+- **Self-updating index:** a moved or renamed video is recognised by size and date, without reading it again.
+- **Your columns:** right-click, then "Columns", to remove them or add one for each language found; drag the headers to reorder them.
+- **Search:** at the bottom, by name, with several words in any order (Ctrl+F).
+- **Excluded folders:** right-click a subfolder to leave it out of the index, or to bring it back.
+- **Playback:** double-click, or drag into MPC-BE; without MPC-BE the default player opens.
 
-I film si spostano solo con "Sposta selezionati", e mai sopra un file che esiste già.
+Movies are moved only when you ask for it, and never over a file that already exists.
 
 ## Linux
 
-Lo stesso programma gira con Mono. Su Debian e Ubuntu:
+The same program runs on Mono. On Debian and Ubuntu:
 
 ```sh
 sudo apt install mono-mcs mono-runtime libmono-system-windows-forms4.0-cil libmono-system-core4.0-cil \
@@ -46,26 +44,26 @@ mcs -target:winexe -optimize+ -codepage:utf8 -define:LINUX -r:System.Windows.For
 mono MovieQualityChecker.exe
 ```
 
-## Compilare
+## Build
 
-Su Windows non serve installare nulla, il compilatore è già nel sistema:
+Nothing to install on Windows, the compiler is already part of the system:
 
 ```powershell
 ./build.ps1          # dist\MovieQualityChecker.exe
-./build.ps1 -Zip     # anche il pacchetto portatile, con ffprobe
+./build.ps1 -Zip     # also the portable package, with ffprobe
 ```
 
-Le prove si lanciano con `powershell -STA -File tests\prova.ps1` e richiedono ffmpeg.
+Run the tests with `powershell -STA -File tests\test.ps1`. They need ffmpeg.
 
-Senza finestra: `MovieQualityChecker.exe "D:\Film" -csv elenco.csv`
+Without a window: `MovieQualityChecker.exe "D:\Movies" -csv list.csv`
 
-## Dati e rete
+## Data and network
 
-- L'indice resta sul tuo computer, in `%LOCALAPPDATA%\MovieQualityChecker` (su Linux `~/.local/share/MovieQualityChecker`).
-- All'avvio l'app chiede a GitHub se c'è una versione nuova e, solo se dici di sì, si aggiorna. Non fa altre richieste in rete.
+- The index stays on your computer, in `%LOCALAPPDATA%\MovieQualityChecker` (on Linux `~/.local/share/MovieQualityChecker`).
+- At startup the app asks GitHub whether there is a new version, and updates only if you say yes. It makes no other network requests.
 
-## Crediti
+## Credits
 
-Le tracce le legge [ffprobe](https://ffmpeg.org). Il pacchetto portatile contiene la [build di gyan.dev](https://www.gyan.dev/ffmpeg/builds/), con licenza GPL v3; il testo della licenza e il collegamento ai sorgenti sono nello zip.
+Tracks are read by [ffprobe](https://ffmpeg.org). The portable package contains the [gyan.dev build](https://www.gyan.dev/ffmpeg/builds/), licensed under GPL v3; the license text and the link to the sources are in the zip.
 
-Dolby Atmos e Dolby Vision sono marchi di Dolby Laboratories, DTS:X di DTS. Questo progetto non è collegato a loro.
+Dolby Atmos and Dolby Vision are trademarks of Dolby Laboratories, DTS:X of DTS. This project is not affiliated with them.
