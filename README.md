@@ -40,7 +40,7 @@ Things that took a while to find out, and what the app does about them.
 
 Most Windows players turn Dolby Vision into HDR10 or SDR. There is an unofficial [test build of Kodi](https://github.com/dane-9/xbmc-windows-dv/releases) that sends real Dolby Vision to the TV, including the second layer (FEL) of 4K Blu-rays. It needs an NVIDIA card and a Dolby Vision TV on HDMI; a soundbar or receiver in between must let Dolby Vision through. The normal Kodi is not enough.
 
-Right-click a movie, then "Choose how to open it": you see Dolby Vision with the best audio track of each language, and Kodi switches to the one you pick. The first time, choose the `kodi.exe` of that build. The mark in the video column says what to expect:
+Right-click a movie, then "Choose how to open it": you see Dolby Vision with the best audio track of each language, and Kodi switches to the one you pick. The first time, choose the `kodi.exe` of that build. The mark in the HDR column says what to expect:
 
 | Mark | Dolby Vision | From Windows |
 |---|---|---|
