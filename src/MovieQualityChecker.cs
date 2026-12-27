@@ -24,7 +24,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.6.2.0")]
+[assembly: AssemblyVersion("0.6.3.0")]
 
 namespace MovieQualityChecker
 {
@@ -1277,6 +1277,8 @@ namespace MovieQualityChecker
             menu.Items.Add(L.T("Copy name(s)", "Copia nome/i"), null, (s, e) => CopyText(Sel().Select(f => f.Name)));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(L.T("Move selected to...", "Sposta selezionati in..."), null, (s, e) => MoveSelected());
+            ToolStripItem erase = menu.Items.Add(L.T("Delete...", "Elimina..."), null, (s, e) => DeleteSelected());
+            menu.Opening += (s, e) => erase.Enabled = !Busy && !moving && lv.SelectedItems.Count > 0;
             menu.Items.Add(L.T("Select all  (Ctrl+A)", "Seleziona tutto  (Ctrl+A)"), null, (s, e) => SelectAll());
             ToolStripItem drop = menu.Items.Add(L.T("Remove from the index  (only files added one by one)", "Togli dall'indice  (solo file aggiunti singolarmente)"), null, (s, e) => ForgetFiles());
             ToolStripItem again = menu.Items.Add(L.T("Read the data again  (measures missing audio bitrates)", "Rileggi i dati  (misura i bitrate audio mancanti)"), null, (s, e) => ReadAgain());
@@ -2216,6 +2218,29 @@ namespace MovieQualityChecker
             }
         }
 
+        void DeleteSelected()
+        {
+            List<Film> s = Sel(); if (s.Count == 0 || Busy || moving) return;
+            StopQuiet();
+            Dictionary<Film, List<string>> plan = new Dictionary<Film, List<string>>();
+            foreach (Film f in s) try { plan[f] = Mover.Side(f, s); } catch { plan[f] = new List<string>(); }   // folder not reachable: Delete reports it
+            int side = plan.Values.SelectMany(x => x).Distinct().Count(), forever = s.Count(f => !Mover.HasBin(f.FullPath));
+            string names = string.Join("\n", s.Take(12).Select(f => "- " + f.Name).ToArray()) + (s.Count > 12 ? L.T("\n... and others: ", "\n... e altri ") + (s.Count - 12) : "");
+            string text = string.Format(L.T("Delete {0} ({1})?\n\n{2}", "Elimino {0} ({1})?\n\n{2}"), Count(s.Count), Fmt(s.Sum(f => f.Size)), names)
+                + (side > 0 ? string.Format(L.T("\n\nFiles with the same name, such as subtitles, that go too: {0}", "\n\nFile con lo stesso nome, per esempio sottotitoli, eliminati insieme: {0}"), side) : "")
+                + (forever < s.Count ? "\n\n" + L.T("To the Recycle Bin: ", "Nel Cestino: ") + (s.Count - forever) : "")
+                + (forever > 0 ? "\n\n" + L.T("DELETED FOR GOOD, no Recycle Bin on that drive: ", "ELIMINATI PER SEMPRE, su quel disco non c'\u00e8 il Cestino: ") + forever : "");
+            if (MessageBox.Show(this, text, L.T("Confirm deletion", "Conferma eliminazione"), MessageBoxButtons.OKCancel, forever > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            List<string> errors, gone;
+            moving = true; try { gone = Mover.Delete(plan, Mover.HasBin, out errors); } finally { moving = false; }
+            HashSet<string> away = new HashSet<string>(gone, StringComparer.OrdinalIgnoreCase);
+            films.RemoveAll(f => away.Contains(f.FullPath));
+            foreach (string r in Cache.Roots.Where(away.Contains).ToList()) { Cache.Remove(r); if (Cache.Under(folder, r)) folder = ""; }
+            Cache.Save(); FillRoots(); SyncPath(); BuildDirs(); BuildTree(); FillList();
+            Remember(); lblStatus.Text = string.Format(L.T("Deleted {0} of {1}", "Eliminati {0} su {1}"), Count(s.Count(f => away.Contains(f.FullPath))), s.Count);
+            if (errors.Count > 0) MessageBox.Show(this, L.T("Not deleted:\n\n", "Non eliminati:\n\n") + string.Join("\n\n", errors.ToArray()), "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
         void MoveSelected()
         {
             List<Film> s = Sel(); if (s.Count == 0 || Busy) return;
@@ -2238,6 +2263,64 @@ namespace MovieQualityChecker
 
     public static class Mover
     {
+        // Files that go with the movie: subtitles and audio tracks with its name (Film.ita.srt, Film.rus.mka).
+        // Not the ones of another movie in the same folder (Film.mp4, Film.Extended.mkv), unless that one goes too
+        public static List<string> Side(Film f, List<Film> going)
+        {
+            if (f.IsAudio || f.IsDisc) return new List<string>();
+            string[] files = Directory.GetFiles(f.Dir);
+            Func<string, string, bool> named = (x, movie) => Path.GetFileName(x).StartsWith(Path.GetFileNameWithoutExtension(movie) + ".", StringComparison.OrdinalIgnoreCase);
+            int length = Path.GetFileNameWithoutExtension(f.FullPath).Length;
+            List<string> others = files.Where(x => Scanner.IsVideo(x) && Path.GetFileNameWithoutExtension(x).Length >= length && going.All(g => !g.FullPath.Equals(x, StringComparison.OrdinalIgnoreCase))).ToList();
+            return files.Where(x => named(x, f.FullPath) && !Scanner.IsVideo(x) && !others.Any(o => named(x, o))).ToList();
+        }
+
+        // Only fixed disks of this PC have a Recycle Bin: network and removable drives delete for good
+        public static bool HasBin(string path)
+        {
+            try { return Os.Win && !path.StartsWith(@"\\") && new DriveInfo(Path.GetPathRoot(path)).DriveType == DriveType.Fixed; } catch { return false; }
+        }
+
+        // Deletes the movies and exactly the side files listed for each; returns the paths that are really gone
+        public static List<string> Delete(Dictionary<Film, List<string>> plan, Func<string, bool> bin, out List<string> errors)
+        {
+            List<string> gone = new List<string>(); errors = new List<string>();
+            foreach (Film f in plan.Keys)
+            {
+                List<string> paths = new List<string> { f.FullPath }; paths.AddRange(plan[f]);
+                try
+                {
+                    if (!(f.IsDisc ? Directory.Exists(f.FullPath) : File.Exists(f.FullPath))) throw new IOException(L.T("not reachable", "non raggiungibile"));
+                    if (f.IsDisc)
+                    {
+                        string inside = Path.Combine(f.FullPath, "BDMV");
+                        if (f.Dir == "") throw new IOException(L.T("the disc is the whole drive", "il disco \u00e8 l'intera unit\u00e0"));
+                        if (Directory.EnumerateFiles(f.FullPath, "*", SearchOption.AllDirectories).Any(x => Scanner.IsMedia(x) && !Cache.Under(x, inside))) throw new IOException(L.T("its folder also contains other movies or audio files: delete it by hand", "la sua cartella contiene anche altri film o file audio: eliminala a mano"));
+                    }
+                    if (bin(f.FullPath)) { Recycle(paths); if (File.Exists(f.FullPath) || Directory.Exists(f.FullPath)) throw new IOException(L.T("not deleted (cancelled, in use or path too long)", "non eliminato (annullato, in uso o percorso troppo lungo)")); }
+                    else
+                    {
+                        if (f.IsDisc) Directory.Delete(f.FullPath, true); else File.Delete(f.FullPath);
+                        foreach (string x in plan[f]) try { File.Delete(x); } catch (Exception ex) { errors.Add(Path.GetFileName(x) + ": " + ex.Message); }
+                    }
+                }
+                catch (Exception ex) { errors.Add(f.Name + ": " + ex.Message); continue; }
+                gone.AddRange(paths.Where(x => !File.Exists(x) && !Directory.Exists(x)));
+            }
+            return gone;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct FileOp { public IntPtr Window; public uint Func; public string From, To; public ushort Flags; public int Aborted; public IntPtr Names; public string Title; }
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        static extern int SHFileOperation(ref FileOp op);
+        // To the Recycle Bin; Windows still asks if an item is too big for it. The caller looks at the disk to know what happened
+        static void Recycle(List<string> paths)
+        {
+            FileOp op = new FileOp { Func = 3, From = string.Join("\0", paths.ToArray()) + "\0\0", Flags = 0x40 | 0x10 | 0x4000 };   // delete; allow undo, no confirmation, warn before deleting for good
+            SHFileOperation(ref op);
+        }
+
         // Never overwrites: if the destination already has that name, the movie stays where it is
         public static int Move(List<Film> films, List<Film> all, string dest, out List<string> errors)
         {
@@ -2257,9 +2340,7 @@ namespace MovieQualityChecker
                     }
                     else
                     {
-                        // subtitles and audio tracks with the same name as the movie (Film.ita.srt, Film.rus.mka) follow it
-                        string stem = Path.GetFileNameWithoutExtension(f.FullPath) + ".";
-                        List<string> side = f.IsAudio ? new List<string>() : Directory.GetFiles(f.Dir).Where(x => Path.GetFileName(x).StartsWith(stem, StringComparison.OrdinalIgnoreCase) && !Scanner.IsVideo(x)).ToList();
+                        List<string> side = Side(f, films);
                         if (Os.Win) WinMoveFile(f.FullPath, to); else File.Move(f.FullPath, to);
                         foreach (string x in side)
                         {

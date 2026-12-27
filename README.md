@@ -29,7 +29,7 @@ The executable is not signed, so Windows may show a warning the first time. If y
 - **Playback:** double-click, or drag into MPC-BE; without MPC-BE the default player opens. On Windows the app tells you when that player may not pass Atmos or DTS:X on to your soundbar or receiver.
 - **Languages:** English, or Italian if that is the system language. Change it in the Options menu.
 
-Movies are moved only when you ask for it, and never over a file that already exists.
+Movies are moved only when you ask for it, and never over a file that already exists. They are deleted only after you confirm: to the Recycle Bin on the fixed disks of a Windows PC, for good on network drives, removable drives and Linux.
 
 ## Linux
 

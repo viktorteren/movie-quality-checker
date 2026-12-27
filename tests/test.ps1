@@ -1,5 +1,5 @@
 ﻿# Tests without showing the window: powershell -STA -File tests\test.ps1 [-Exe path] [-Part 1|2|3]
-# Part 1: pure checks, language, player advice, drive off and on. Part 2: index watching and reopening.
+# Part 1: pure checks, language, player advice, deletion, drive off and on. Part 2: index watching and reopening.
 # Part 3: incomplete files and speaker test scenes. No -Part runs all.
 # Needs ffmpeg and ffprobe in PATH. Exits with 1 if a case fails. -Dir is only for the second process (app reopened).
 param([string]$Exe = "$PSScriptRoot\..\dist\MovieQualityChecker.exe", [int]$Part = 0, [string]$Dir)
@@ -152,6 +152,32 @@ function Test-Drive {
         Test-It 'drive back on, with a file moved meanwhile' { Call 'Note' @("$R\", 0) } '\film\two.mkv', '\one.mkv'
         Close-Win
     } finally { if (Test-Path "$R\") { subst $R /D } }
+}
+
+# Delete for good, on fake files in the temporary folder: only what was listed goes
+function Test-Delete {
+    $M = [MovieQualityChecker.Mover]; $d = "$Dir\delete"; New-Item -ItemType Directory "$d\Disc\BDMV\STREAM", "$d\Mixed\BDMV\STREAM", "$d\Mixed\Other" | Out-Null
+    'Film.mkv', 'Film.ita.srt', 'Film.rus.mka', 'Film.Extended.mkv', 'Film.Extended.ita.srt', 'Filmed.srt', 'Two.mkv', 'Two.mp4', 'Two.srt',
+        'Disc\BDMV\STREAM\00001.m2ts', 'Mixed\BDMV\STREAM\00001.m2ts', 'Mixed\Other\Another.mkv' | ForEach-Object { [IO.File]::WriteAllText("$d\$_", 'x') }
+    function New-Film($n, $disc) { $f = New-Object MovieQualityChecker.Film; $f.FullPath = "$d\$n"; $f.Name = $n; $f.IsDisc = $disc; $f }
+    function Remove-Films($films) {
+        $list = New-Object 'Collections.Generic.List[MovieQualityChecker.Film]'; $films | ForEach-Object { $list.Add($_) }
+        $plan = New-Object 'Collections.Generic.Dictionary[MovieQualityChecker.Film,Collections.Generic.List[string]]'
+        foreach ($f in $list) { $plan.Add($f, $M::Side($f, $list)) }
+        $err = $null; $script:gone = $M::Delete($plan, [Func[string, bool]] { $false }, [ref]$err); $script:err = $err
+    }
+    function Left { (Get-ChildItem $d -File | Sort-Object Name | ForEach-Object Name) -join ' ' }
+    Remove-Films (New-Film 'Film.mkv')
+    Check ((Left) -eq 'Film.Extended.ita.srt Film.Extended.mkv Filmed.srt Two.mkv Two.mp4 Two.srt' -and $gone.Count -eq 3 -and $err.Count -eq 0) 'delete: the movie, its subtitles and its audio track, not the ones of another movie'
+    Remove-Films (New-Film 'Two.mkv')
+    Check ((Left) -match 'Two\.mp4 Two\.srt$' -and $gone.Count -eq 1) 'delete: shared subtitles stay while the other version stays'
+    [IO.File]::WriteAllText("$d\Two.mkv", 'x'); Remove-Films (New-Film 'Two.mkv'), (New-Film 'Two.mp4')
+    Check ((Left) -notmatch 'Two' -and $err.Count -eq 0) 'delete: both versions selected, shared subtitles go too'
+    Remove-Films (New-Film 'Disc' $true), (New-Film 'Mixed' $true)
+    Check (-not (Test-Path "$d\Disc") -and (Test-Path "$d\Mixed\Other\Another.mkv") -and (Test-Path "$d\Mixed\BDMV\STREAM\00001.m2ts") -and $err.Count -eq 1) 'delete: a Blu-ray folder with other movies inside is refused'
+    $open = [IO.File]::OpenRead("$d\Film.Extended.mkv"); try { Remove-Films (New-Film 'Film.Extended.mkv'), (New-Film 'Missing.mkv') } finally { $open.Close() }
+    Check ((Left) -eq 'Film.Extended.ita.srt Film.Extended.mkv Filmed.srt' -and $gone.Count -eq 0 -and $err.Count -eq 2) 'delete: a movie in use stays with its subtitles, a missing one is reported'
+    Check ($M::HasBin("$env:SystemDrive\x.mkv") -and -not $M::HasBin('\\server\share\x.mkv')) 'delete: Recycle Bin on the system drive, not on the network'
 }
 
 function Test-Watch {
@@ -313,7 +339,7 @@ function Test-Scenes {
 }
 
 try {
-    if ($Part -eq 1) { Test-Pure; Test-Drive } elseif ($Part -eq 2) { Test-Watch } else { Test-Scenes; Test-Gaps }   # scenes first: it expects an index without any result
+    if ($Part -eq 1) { Test-Pure; Test-Delete; Test-Drive } elseif ($Part -eq 2) { Test-Watch } else { Test-Scenes; Test-Gaps }   # scenes first: it expects an index without any result
 } finally {
     Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
 }
