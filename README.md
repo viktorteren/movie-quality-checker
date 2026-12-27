@@ -4,8 +4,6 @@
 
 Which movies in your library really have Dolby Atmos, and in which language? Movie quality checker reads the tracks inside the files, not the file names, and sorts them into lists by audio and video quality.
 
-*The movies and values in the screenshot are sample data.*
-
 ## Download
 
 | | |
