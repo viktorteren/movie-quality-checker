@@ -416,7 +416,10 @@ namespace MovieQualityChecker
             }
         }
         public string HdrLabel { get { return Hdr == null ? "..." : Dv == "" ? Hdr : ("DV " + Dv).Trim() + (El == "" ? "" : " " + El) + (Hdr == "" ? "" : " + " + Hdr); } }
-        public int HdrRank { get { return Hdr == null ? -1 : (Dv != "" ? 10 : 0) + Array.IndexOf(new string[] { "", "SDR", "HLG", "HDR10", "HDR10+" }, Hdr); } }
+        // Worst to best. 8.1 and 8.6 are the same picture (HDR10 plus Dolby Vision data), so there the bitrate decides; the HDR10+ in the same file does not count, Dolby Vision plays instead
+        int DvRank { get { string p = Dv.Replace(" ?", ""); return p == "7" ? El == "FEL" ? 6 : 5 : p == "8.1" || p == "8.6" ? 4 : p == "5" ? 3 : p == "8.4" ? 2 : p.StartsWith("10") ? 1 : 0; } }
+        // Where Dolby Vision does not work from Windows, the film is ranked by the format that is really seen
+        public int HdrRank { get { bool lost = DvMark.StartsWith("\u2717"); return Hdr == null ? -1 : Dv != "" && !lost ? 10 + DvRank : Array.IndexOf(new string[] { "", "SDR", "HLG", "HDR10", "HDR10+" }, lost ? Hdr.TrimEnd('+') : Hdr); } }
         public string HdrInfo
         {
             get
@@ -1851,7 +1854,7 @@ namespace MovieQualityChecker
                 case "film": return f.Name.ToLowerInvariant();
                 case "altre": return f.OthersBut(shown).Select(t => t.Rank).DefaultIfEmpty(-1).Max();
                 case "video": return f.Video;
-                case "hdr": return f.HdrRank * 10000000L + f.Video;   // format first, then bitrate
+                case "hdr": return f.HdrRank * 10000000L + f.Video;   // format and Dolby Vision profile first, then bitrate
                 case "dim": return f.Size;
                 case "tipo": return Array.IndexOf(KINDS, f.Kind) * 10000000L + f.Video;   // best type first, then bitrate
                 case "cartella": return f.Dir.ToLowerInvariant();
@@ -1875,7 +1878,7 @@ namespace MovieQualityChecker
                 case "video": c.Text = f.IsAudio || f.Err != null || f.Video < 0 ? "-" : f.VideoLabel; break;
                 case "hdr":
                     c.Text = f.IsAudio || f.Err != null ? "-" : f.DvMark + f.HdrLabel;
-                    color = f.IsAudio || f.Err != null || f.HdrRank < 2 ? Color.Gray : f.Dv == "" ? Color.RoyalBlue : f.DvMark.StartsWith("\u2717") ? Color.Chocolate : Color.DarkViolet; break;
+                    color = f.IsAudio || f.Err != null || f.Dv == "" && f.HdrRank < 2 ? Color.Gray : f.Dv == "" ? Color.RoyalBlue : f.DvMark.StartsWith("\u2717") ? Color.Chocolate : Color.DarkViolet; break;
                 case "dim": c.Text = Fmt(f.Size); break;
                 case "cartella": c.Text = Rel(f.Dir); break;
                 case "tipo": c.Text = f.Kind; color = f.Kind == "Blu-ray" ? Color.RoyalBlue : f.Kind == "Remux" ? Color.SeaGreen : f.Kind == "File" || f.Kind == "-" ? Color.Gray : lv.ForeColor; break;

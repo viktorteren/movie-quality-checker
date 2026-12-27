@@ -161,6 +161,10 @@ function Test-Pure {
     $sharp = 0.0; Check ($Mx::Delay($one, $two, (New-Object 'double[]' 131072), 14400, [ref]$sharp) -eq 1563 -and $sharp -gt 12) 'MIX: delay between the two tracks found to the sample'
     Check ($Sc::Layer($fel) -eq 'FEL' -and $Sc::Layer($mel) -eq 'MEL' -and $Sc::Layer($none) -eq '') 'Layer: FEL, MEL, no fields'
     Check ($Sc::Light($lit) -eq '403/263/1000' -and $Sc::Light($fel) -eq '' -and $Sc::Light($none) -eq '') 'Light: values and no fields'
+    $rank = foreach ($x in '7|FEL|HDR10', '7|MEL|HDR10', '8.1||HDR10', '5||', '8.4||HLG', '||HDR10+', '||HDR10', '||HLG', '||SDR') { $q = $x.Split('|'); $k = New-Object MovieQualityChecker.Film; $k.Dv = $q[0]; $k.El = $q[1]; $k.Hdr = $q[2]; $k.HdrRank }
+    $k = New-Object MovieQualityChecker.Film; $k.Dv = '8.6'; $k.Hdr = 'HDR10+'
+    Check (($rank -join ' ') -eq (($rank | Sort-Object -Descending -Unique) -join ' ') -and $k.HdrRank -eq $rank[2]) 'HDR order: DV 7 FEL, 7 MEL, 8.1 like 8.6, 5, 8.4, then the formats without Dolby Vision'
+    $k.Dv = '10'; Check ($k.HdrRank -eq $rank[6]) 'HDR order: a Dolby Vision that does not work from Windows counts as HDR10'
     $film = New-Object MovieQualityChecker.Film; $film.Dv = '7'; $film.El = 'FEL'; $film.Hdr = 'HDR10'
     Check ($film.HdrHelp -clike '*FEL:*' -and $film.HdrHelp -clike '*HDR10:*' -and $film.HdrHelp -cnotlike '*MEL:*') 'HdrHelp of a DV 7 FEL'
 
