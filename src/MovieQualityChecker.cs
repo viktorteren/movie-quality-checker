@@ -1,6 +1,6 @@
 ﻿// Movie quality checker: lists the movies (and the separate audio files) of a folder by their real audio: Atmos per language, DTS:X, 7.1, 5.1...
 // Read only: files are moved only with "Move selected". Needs ffprobe (in PATH or next to the executable).
-// Build with build.ps1 (Windows, csc) or with mcs -define:LINUX (Linux, Mono).
+// Build with build.ps1 (Windows, csc, with Mix.cs) or with mcs -define:LINUX (Linux, Mono, this file alone).
 // Without a window: MovieQualityChecker.exe "D:\Movies" -csv list.csv
 using System;
 using System.Collections.Generic;
@@ -24,7 +24,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.6.7.0")]
+[assembly: AssemblyVersion("0.6.8.0")]
 
 namespace MovieQualityChecker
 {
@@ -76,6 +76,7 @@ namespace MovieQualityChecker
             return name;
         }
         public const string URL = "https://github.com/Aleksoid1978/MPC-BE/releases";
+        public static string MpcBe { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"MPC-BE\mpc-be64.exe"); } }
         // Arguments to start a player at a given second, null if the player has no known switch
         public static string Args(string exe, string file, int at)
         {
@@ -209,9 +210,9 @@ namespace MovieQualityChecker
                 if (IsAudio || Err != null || Hdr == null) return "";
                 List<string> l = new List<string>();
                 if (Dv != "") l.Add(L.T("Dolby Vision: adjusts brightness and colours scene by scene.\nNeeds a compatible TV.", "Dolby Vision: regola luminosit\u00e0 e colori scena per scena.\nServe una TV compatibile."));
-                if (Dv == "5") l.Add(L.T("Profile 5: Dolby Vision only. On incompatible TVs or players the colours\nare wrong.", "Profilo 5: solo Dolby Vision. Su TV o lettori non compatibili i colori\nsono sbagliati."));
+                if (Dv.StartsWith("5")) l.Add(L.T("Profile 5: Dolby Vision only. On incompatible TVs or players the colours\nare wrong.", "Profilo 5: solo Dolby Vision. Su TV o lettori non compatibili i colori\nsono sbagliati."));
                 if (Dv.StartsWith("8")) l.Add(L.T("Profile 8: single layer Dolby Vision, the most compatible one.", "Profilo 8: Dolby Vision in un solo livello, il pi\u00f9 compatibile."));
-                if (Dv == "7") l.Add(L.T("Profile 7: the one on 4K Blu-rays, with a second video layer besides\nthe main one.", "Profilo 7: quello dei Blu-ray 4K, con un secondo livello video oltre a\nquello principale."));
+                if (Dv.StartsWith("7")) l.Add(L.T("Profile 7: the one on 4K Blu-rays, with a second video layer besides\nthe main one.", "Profilo 7: quello dei Blu-ray 4K, con un secondo livello video oltre a\nquello principale."));
                 if (ElHelp != "") l.Add(ElHelp);
                 if (Hdr == "HDR10+") l.Add(L.T("HDR10+: like Dolby Vision it adjusts brightness scene by scene,\nbut it is an open format.", "HDR10+: come il Dolby Vision regola la luminosit\u00e0 scena per scena,\nma \u00e8 un formato aperto."));
                 if (Hdr == "HDR10") l.Add(L.T("HDR10: basic HDR, with a single setting for the whole movie.\nWorks on every HDR TV.", "HDR10: l'HDR di base, con una regolazione unica per tutto il film.\nFunziona su ogni TV HDR."));
@@ -228,7 +229,7 @@ namespace MovieQualityChecker
             get
             {
                 if (Dv == "") return Hdr == "SDR" ? L.T("SDR (no HDR)", "SDR (senza HDR)") : Hdr;
-                return (L.T("Dolby Vision profile ", "Dolby Vision profilo ") + Dv).Replace(" ?", L.T(" not stated", " non indicato")) + (Hdr == "" ? L.T(", with no HDR10 fallback: where Dolby Vision does not work the colours may be wrong", ", senza HDR10 di riserva: dove il Dolby Vision non funziona i colori possono essere sbagliati") : L.T("; without Dolby Vision it plays in ", "; senza Dolby Vision si vede in ") + Hdr);
+                return (L.T("Dolby Vision profile ", "Dolby Vision profilo ") + Dv).Replace(" ?", L.T(" (not declared by the file: TVs and players may ignore it)", " (non dichiarato dal file: TV e lettori potrebbero ignorarlo)")) + (Hdr == "" ? L.T(", with no HDR10 fallback: where Dolby Vision does not work the colours may be wrong", ", senza HDR10 di riserva: dove il Dolby Vision non funziona i colori possono essere sbagliati") : L.T("; without Dolby Vision it plays in ", "; senza Dolby Vision si vede in ") + Hdr);
             }
         }
         // Blu-ray folder or file; for files the source is guessed from the name only
@@ -344,6 +345,7 @@ namespace MovieQualityChecker
         const string STORED_ALL = "Tutto l'indice";   // value written in cache.xml, whatever the language (legacy Italian text)
         public static string Lang = "";   // "en", "it", "" = follow the system
         public static bool Advice = true;   // suggest a player for Atmos and DTS:X
+        public static volatile int MixDelay;   // milliseconds the sound of the Atmos MIX is played after the video
         public static volatile bool FidelityFirst;   // audio order: lossless surround before lossy 3D
         public static int InfoHeight = 150;   // height of the details below the list
         public static readonly List<string> Roots = new List<string>();   // folders and single files in the index, never one inside another
@@ -459,7 +461,7 @@ namespace MovieQualityChecker
                 if (Environment.GetEnvironmentVariable("MQC_CACHE") == null && !File.Exists(FILE) && File.Exists(before)) { Directory.CreateDirectory(Path.GetDirectoryName(FILE)); File.Copy(before, FILE); }
                 if (!File.Exists(FILE)) return;
                 XElement r = XDocument.Load(FILE).Root;
-                Lang = (string)r.Attribute("lang") ?? ""; Advice = r.Attribute("noadvice") == null; InfoHeight = (int?)r.Attribute("info") ?? 150; FidelityFirst = (string)r.Attribute("order") == "fidelity";
+                Lang = (string)r.Attribute("lang") ?? ""; Advice = r.Attribute("noadvice") == null; InfoHeight = (int?)r.Attribute("info") ?? 150; MixDelay = (int?)r.Attribute("mix") ?? 0; FidelityFirst = (string)r.Attribute("order") == "fidelity";
                 if (Lang != "en" && Lang != "it") Lang = "";
                 L.It = L.Pick(Lang);
                 LastRoot = (string)r.Attribute("last") ?? "";
@@ -474,7 +476,7 @@ namespace MovieQualityChecker
                     Seen.Add(new Film { FullPath = p, Name = Path.GetFileName(p), Key = (string)e.Attribute("k"), Size = (long)e.Attribute("s"), IsDisc = disc, IsAudio = !disc && !Scanner.IsVideo(p) });
                 }
                 foreach (XElement f in r.Elements("f"))
-                    map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("h"), Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Gaps = (string)f.Attribute("gap"), Scenes = (string)f.Attribute("sc"), Tracks = f.Elements("t").Select(t => new Track {
+                    map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("d") == "?" ? null : (string)f.Attribute("h") /* "?": older versions could not tell the profile, read it again */, Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Gaps = (string)f.Attribute("gap"), Scenes = (string)f.Attribute("sc"), Tracks = f.Elements("t").Select(t => new Track {
                         Lang = Scanner.Norm((string)t.Attribute("l")), Codec = (string)t.Attribute("c"), Profile = (string)t.Attribute("p"), Title = (string)t.Attribute("n"),
                         Ch = (int)t.Attribute("ch"), Guessed = (bool)t.Attribute("g"), Extra = (bool)t.Attribute("x"), Kbps = (int?)t.Attribute("b") ?? 0, Measured = t.Attribute("m") != null, Set = t.Attribute("u") != null }).ToList() };
             }
@@ -486,7 +488,7 @@ namespace MovieQualityChecker
             lock (saving) try
             {
                 XElement r;
-                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), FidelityFirst ? new XAttribute("order", "fidelity") : null, Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
+                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), FidelityFirst ? new XAttribute("order", "fidelity") : null, Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
                     e.Value.Tracks.Select(t => new XElement("t", new XAttribute("l", t.Lang), new XAttribute("c", t.Codec), new XAttribute("p", t.Profile), new XAttribute("n", t.Title),
                         new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null, t.Set ? new XAttribute("u", 1) : null)))));
                 Directory.CreateDirectory(Path.GetDirectoryName(FILE));
@@ -754,12 +756,21 @@ namespace MovieQualityChecker
             if (xml.Contains("color_transfer=\"smpte2084")) hdr = "HDR10"; else if (xml.Contains("color_transfer=\"arib-std-b67")) hdr = "HLG";   // sometimes the frame says it and the file does not
             if (f.Hdr == "HDR10+") hdr = "HDR10+";
             if (hdr == "HDR10" && xml.Contains("HDR10+")) hdr = "HDR10+";
-            if (dv == "" && xml.Contains("Dolby Vision RPU")) { dv = "?"; if (hdr == "SDR") hdr = ""; }
+            if (dv == "" && xml.Contains("Dolby Vision RPU")) { if (hdr == "SDR") hdr = ""; dv = Undeclared(xml, hdr); }
             // On Blu-rays Dolby Vision 7 is in the second video stream
             string second = f.IsDisc && dv == "7" ? Frame(f, probe, "i:0x1015") : null, light = Light(xml);
-            f.El = dv == "7" ? Layer(second ?? xml) : "";
+            f.El = dv.StartsWith("7") ? Layer(second ?? xml) : "";
             f.Nits = light == "" && second != null ? Light(second) : light;
             f.Hdr = hdr; f.Dv = dv;
+        }
+        // Dolby Vision profile worked out from the data in the pictures, when the file does not declare it: "8.1 ?", or "?" if unknown
+        public static string Undeclared(string xml, string hdr)
+        {
+            string rpu = Data(xml, "vdr_rpu_profile").FirstOrDefault();
+            if (rpu == "0") return Data(xml, "bl_video_full_range_flag").FirstOrDefault() == "1" ? "5 ?" : "?";
+            if (rpu != "1") return "?";
+            if (Data(xml, "nlq_method_idc").Any(v => v != "-1")) return "7 ?";   // it uses a second layer
+            return (hdr == "HLG" ? "8.4" : hdr == "" ? "8" : "8.1") + " ?";
         }
         static string Frame(Film f, string probe, string stream)
         {
@@ -994,7 +1005,7 @@ namespace MovieQualityChecker
         // percent of the movie in which a zone is used, for ratings 2, 3, 4 and 5
         public static double[] THRESHOLDS = { 2, 8, 16, 30 };
         public static long MinFree = 10L << 30;   // free space needed to split a TrueHD track
-        const string PREFIX = "MovieQualityChecker-";
+        internal const string PREFIX = "MovieQualityChecker-";
 
         // Sound per second: energy of each zone; Up, Back (the part of Up behind the listener) and All only when the height is known
         public class Sound { public double[] Front, Sides, Rear, Up, Back, All; public string Note = ""; }
@@ -1126,9 +1137,8 @@ namespace MovieQualityChecker
             return seconds;
         }
 
-        // Height of the objects: channel k of the decoded audio is the k-th object ID of the metadata.
-        // Positions are [x, y, z]: y goes from 1 (screen) to -1 (back wall), z from 0 (ears) to 1 (ceiling)
-        public static void Heights(IEnumerable<string> metadata, List<double[]> channels, double offset, double[] up, double[] back, double[] all)
+        // Movements of the objects: ID, then sample and position [x, y, z]. y goes from 1 (screen) to -1 (back wall), z from 0 (ears) to 1 (ceiling)
+        public static SortedDictionary<int, List<KeyValuePair<long, double[]>>> Positions(IEnumerable<string> metadata)
         {
             var events = new SortedDictionary<int, List<KeyValuePair<long, double[]>>>();
             int id = -1; long at = 0;
@@ -1143,6 +1153,13 @@ namespace MovieQualityChecker
                     events[id].Add(new KeyValuePair<long, double[]>(at, x.Select(v => double.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray()));
                 }
             }
+            return events;
+        }
+
+        // Height of the objects: channel k of the decoded audio is the k-th object ID of the metadata
+        public static void Heights(IEnumerable<string> metadata, List<double[]> channels, double offset, double[] up, double[] back, double[] all)
+        {
+            var events = Positions(metadata);
             int[] ids = events.Keys.ToArray(), next = new int[ids.Length];
             double[] y = new double[ids.Length], z = new double[ids.Length];
             for (int t = 0; t < channels.Count; t++)
@@ -1316,6 +1333,10 @@ namespace MovieQualityChecker
             menu.Opening += (s, e) => { scenes.Enabled = !Busy && probe != null && Sel().Any(f => CanAnalyse(f) && !Queued(f)); scenes.Text = analysis == null ? L.T("Find scenes to test the speakers", "Trova le scene per provare l'impianto") : L.T("Find scenes to test the speakers  (add to the queue)", "Trova le scene per provare l'impianto  (metti in coda)"); };
             ToolStripMenuItem spoken = new ToolStripMenuItem(); menu.Items.Insert(4, spoken);
             menu.Opening += (s, e) => FillLanguageMenu(spoken);
+#if !LINUX
+            ToolStripMenuItem mix = new ToolStripMenuItem(L.T("Open with the Atmos MIX  (not an original track)", "Apri con il MIX Atmos  (non \u00e8 una traccia originale)")); menu.Items.Insert(1, mix);
+            menu.Opening += (s, e) => FillMixMenu(mix);
+#endif
             menu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem columns = new ToolStripMenuItem(L.T("Columns", "Colonne")); menu.Items.Add(columns);
             columns.DropDownItems.Add(L.T("Reset columns", "Ripristina le colonne"));   // there is always one item, so the submenu opens
@@ -1451,6 +1472,9 @@ namespace MovieQualityChecker
             };
             watch.Tick += (s, e) => WatchTick(); watch.Start();
             FormClosing += (s, e) => { watch.Stop(); Scanner.Cancel = true; Cache.Save(); };
+#if !LINUX
+            FormClosing += (s, e) => { if (mixing != null) mixing.Close(); };
+#endif
             // the child processes end and the temporary folder is deleted before leaving
             FormClosed += (s, e) => { Thread a = analysis; if (a != null && a.IsAlive) { StopAnalysis(); a.Join(5000); } };
             FillRoots();
@@ -2308,7 +2332,7 @@ namespace MovieQualityChecker
         void Play(Film f, int at)
         {
             // MPC-BE if installed (sends original Atmos and DTS), otherwise the default program
-            string mpc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"MPC-BE\mpc-be64.exe");
+            string mpc = Players.MpcBe;
             string bd = Path.Combine(f.FullPath, "BDMV", "index.bdmv");   // for Blu-rays open the index, which leads to the main movie
             bool mpcBe = Os.Win && File.Exists(mpc);
             try
@@ -2325,6 +2349,39 @@ namespace MovieQualityChecker
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "Movie quality checker"); }
         }
+#if !LINUX
+        // One entry for each language without its own 3D audio, in movies with an original TrueHD Atmos track
+        void FillMixMenu(ToolStripMenuItem item)
+        {
+            List<Film> sel = Sel(); Film f = sel.Count == 1 ? sel[0] : null; item.DropDownItems.Clear();
+            List<Track> dubs = f == null || f.IsAudio || f.IsDisc || f.Err != null ? new List<Track>() : Mix.Dubs(f.Tracks);
+            item.Enabled = !Busy && probe != null && mixing == null && dubs.Count > 0;
+            Func<string, string> spoken = l => L.It ? Title(l).ToLower() : Title(l);
+            foreach (Track t in dubs.OrderByDescending(x => x.Lang == L.T("eng", "ita")).ThenBy(x => Title(x.Lang), StringComparer.CurrentCultureIgnoreCase))
+            {
+                string lang = t.Lang;
+                item.DropDownItems.Add(string.Format(L.T("{0} voices + {1} Atmos objects", "Voci in {0} + oggetti Atmos in {1}"), spoken(lang), spoken(Mix.Objects(f.Tracks).Lang)), null, (s, e) => OpenMix(f, lang, 0));
+            }
+        }
+        MixWindow mixing;
+        void OpenMix(Film f, string lang, double from)
+        {
+            string here = AppDomain.CurrentDomain.BaseDirectory, ffmpeg = Tools.Find("ffmpeg", here), truehdd = Tools.Find("truehdd", here), name = "Movie quality checker";
+            if (ffmpeg == null) { MessageBox.Show(this, Tools.MissingText("ffmpeg", L.T("decodes the sound", "decodifica l'audio")), name, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            if (!File.Exists(Players.MpcBe)) { if (MessageBox.Show(this, L.T("The MIX plays the video in MPC-BE, a free player. Open its download page?", "Il MIX riproduce il video in MPC-BE, un lettore gratuito. Aprire la pagina per scaricarlo?"), name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) Process.Start(Players.URL); return; }
+            bool fetch = truehdd == null;
+            if (fetch && MessageBox.Show(this, L.T("To read the Atmos objects the app needs truehdd, a small free program (1.4 MB) from github.com/truehdd. Download it?", "Per leggere gli oggetti Atmos serve truehdd, un piccolo programma gratuito (1,4 MB) da github.com/truehdd. Scaricarlo?"), name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            Film now = new Film { FullPath = f.FullPath, Name = f.Name, Probe = Scanner.Media(f) }; Cursor = Cursors.AppStarting;
+            Task.Factory.StartNew(() => { if (fetch) truehdd = Tools.DownloadTrueHdd(); Scanner.Read(now, probe, false); }).ContinueWith(t =>   // the stream numbers are not in the index
+            {
+                Cursor = Cursors.Default; if (IsDisposed || mixing != null) return;
+                Track original = Mix.Objects(now.Tracks); int k = f.Tracks.IndexOf(Mix.Dubs(f.Tracks).First(d => d.Lang == lang));   // same order; the language may have been set by the user
+                if (t.IsFaulted || now.Err != null || original == null || k >= now.Tracks.Count) { MessageBox.Show(this, t.IsFaulted ? t.Exception.GetBaseException().Message : now.Err ?? L.T("The movie has changed: read its data again.", "Il film \u00e8 cambiato: rileggi i dati."), name); return; }
+                mixing = new MixWindow(ffmpeg, truehdd, Players.MpcBe, now.Probe, f.Name, now.Tracks[k], original, Title(lang), Title(original.Lang), from);
+                mixing.FormClosed += (s, e) => mixing = null; mixing.Show();
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+#endif
         static bool advised;   // once per run
         // false = do not open the movie
         bool Advised(Film f, bool mpcBe)

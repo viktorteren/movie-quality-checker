@@ -126,6 +126,15 @@ function Test-Pure {
     $mel = '<ffprobe><component nlq_offset="0" vdr_in_max="8388608" linear_deadzone_slope="0"/><component nlq_offset="0" vdr_in_max="8388608" linear_deadzone_slope="0"/></ffprobe>'
     $none = '<ffprobe><frames/></ffprobe>'
     $lit = '<ffprobe><side_datum key="max_content" value="403"/><side_datum key="max_average" value="263"/><side_datum key="max_luminance" value="10000000/10000"/></ffprobe>'
+    $rpu = { param($p, $nlq, $full) "<ffprobe><component vdr_rpu_profile=`"$p`" bl_video_full_range_flag=`"$full`" nlq_method_idc=`"$nlq`"/></ffprobe>" }
+    Check ($Sc::Undeclared((& $rpu 1 -1 0), 'HDR10+') -eq '8.1 ?' -and $Sc::Undeclared((& $rpu 1 -1 0), 'HLG') -eq '8.4 ?' -and $Sc::Undeclared((& $rpu 1 0 0), 'HDR10') -eq '7 ?' -and $Sc::Undeclared((& $rpu 0 -1 1), '') -eq '5 ?' -and $Sc::Undeclared('<ffprobe/>', 'HDR10') -eq '?') 'undeclared Dolby Vision: profile worked out from the pictures'
+    $Mx = [MovieQualityChecker.Mix]; function New-Track($l, $c, $n, $p = '') { $k = New-Object MovieQualityChecker.Track; $k.Lang = $l; $k.Codec = $c; $k.Ch = $n; $k.Profile = $p; $k }
+    $atmos = New-Track eng truehd 8 'Dolby TrueHD + Dolby Atmos'; $list = [MovieQualityChecker.Track[]]@($atmos, (New-Track ita ac3 6), (New-Track ita eac3 6), (New-Track fra aac 2), (New-Track ger ac3 6), (New-Track ger truehd 8 'Dolby TrueHD + Dolby Atmos'), (New-Track eng ac3 6))
+    $dubs = @($Mx::Dubs($list)); Check ($Mx::Objects($list) -eq $atmos -and $dubs.Count -eq 1 -and $dubs[0].Lang -eq 'ita' -and $dubs[0].Codec -eq 'eac3') 'MIX: offered for the languages without their own Atmos, with their best track'
+    Check (@($Mx::Dubs([MovieQualityChecker.Track[]]@((New-Track eng eac3 6 'Dolby Digital Plus + Dolby Atmos'), (New-Track ita ac3 6)))).Count -eq 0) 'MIX: not offered with Atmos in DD+'
+    Check ($Mx::IsFront(1, 0) -and -not $Mx::IsFront(1, 0.5) -and -not $Mx::IsFront(0, 0)) 'MIX: only the sounds on the screen are replaced'
+    $rnd = New-Object Random 7; $one = New-Object 'float[]' 60000; $two = New-Object 'float[]' 60000; for ($i = 0; $i -lt 60000; $i++) { $one[$i] = $rnd.NextDouble() - 0.5; if ($i -ge 1563) { $two[$i] = $one[$i - 1563] / 3 } }
+    $sharp = 0.0; Check ($Mx::Delay($one, $two, (New-Object 'double[]' 131072), 14400, [ref]$sharp) -eq 1563 -and $sharp -gt 12) 'MIX: delay between the two tracks found to the sample'
     Check ($Sc::Layer($fel) -eq 'FEL' -and $Sc::Layer($mel) -eq 'MEL' -and $Sc::Layer($none) -eq '') 'Layer: FEL, MEL, no fields'
     Check ($Sc::Light($lit) -eq '403/263/1000' -and $Sc::Light($fel) -eq '' -and $Sc::Light($none) -eq '') 'Light: values and no fields'
     $film = New-Object MovieQualityChecker.Film; $film.Dv = '7'; $film.El = 'FEL'; $film.Hdr = 'HDR10'
