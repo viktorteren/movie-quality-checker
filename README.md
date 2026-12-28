@@ -51,6 +51,7 @@ Right-click a movie, then "Choose how to open it": you see Dolby Vision with the
 - **Undeclared Dolby Vision:** some files carry it but do not say so, and players ignore it. The app adds the missing declaration while Kodi reads the movie, without changing or copying the file. Keep the app open until the movie ends.
 - **No Dolby Vision logo on the TV?** Many TVs show it only when the signal changes. Stop the movie, wait a few seconds in the Kodi menu and start it again.
 - **Dolby Vision stops when another window covers the movie.** Keep other windows on another screen.
+- **8.6 is an 8.1 with the wrong label.** It is left over when a 4K Blu-ray (profile 7) is converted. The picture is the same and that Kodi build plays it in Dolby Vision; stricter players may fall back to HDR10.
 - **Colours too strong?** TVs often keep a separate picture mode for Dolby Vision: while the movie plays, choose a cinema or dark one. Pink and green faces mean that something is really wrong.
 - The profile list was checked on test build 4 and may change in later ones.
 

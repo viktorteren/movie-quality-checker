@@ -387,6 +387,7 @@ namespace MovieQualityChecker
                 if (Dv != "") l.Add(L.T("Dolby Vision: adjusts brightness and colours scene by scene.\nNeeds a compatible TV.", "Dolby Vision: regola luminosit\u00e0 e colori scena per scena.\nServe una TV compatibile."));
                 if (Dv.StartsWith("5")) l.Add(L.T("Profile 5: Dolby Vision only. On incompatible TVs or players the colours\nare wrong.", "Profilo 5: solo Dolby Vision. Su TV o lettori non compatibili i colori\nsono sbagliati."));
                 if (Dv.StartsWith("8")) l.Add(L.T("Profile 8: single layer Dolby Vision, the most compatible one.", "Profilo 8: Dolby Vision in un solo livello, il pi\u00f9 compatibile."));
+                if (Dv.StartsWith("8.6")) l.Add(L.T("8.6 is an 8.1 with the wrong label, left over from converting a 4K Blu-ray.\nThe picture is the same, but some TVs and players may show it in HDR10.", "8.6: \u00e8 un 8.1 con l'etichetta sbagliata, rimasta dalla conversione di un\nBlu-ray 4K. L'immagine \u00e8 la stessa, ma alcune TV e alcuni lettori\npotrebbero mostrarlo in HDR10."));
                 if (Dv.StartsWith("7")) l.Add(L.T("Profile 7: the one on 4K Blu-rays, with a second video layer besides\nthe main one.", "Profilo 7: quello dei Blu-ray 4K, con un secondo livello video oltre a\nquello principale."));
                 if (ElHelp != "") l.Add(ElHelp);
                 if (DvHelp != "") l.Add(DvHelp);

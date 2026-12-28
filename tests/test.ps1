@@ -130,6 +130,8 @@ function Test-Pure {
     Check ($Sc::Undeclared((& $rpu 1 -1 0), 'HDR10+') -eq '8.1 ?' -and $Sc::Undeclared((& $rpu 1 -1 0), 'HLG') -eq '8.4 ?' -and $Sc::Undeclared((& $rpu 1 0 0), 'HDR10') -eq '7 ?' -and $Sc::Undeclared((& $rpu 0 -1 1), '') -eq '5 ?' -and $Sc::Undeclared('<ffprobe/>', 'HDR10') -eq '?') 'undeclared Dolby Vision: profile worked out from the pictures'
     $onWin = { param($dv, $hdr = 'HDR10') $k = New-Object MovieQualityChecker.Film; $k.Dv = $dv; $k.Hdr = $hdr; $k }
     Check (@('5', '7', '8.1', '8.4', '8.6' | Where-Object { -not (& $onWin $_).DvOnWindows }).Count -eq 0 -and @('', '?', '8', '8.2', '10', '10.1', '8.1 ?', '7 ?' | Where-Object { (& $onWin $_).DvOnWindows }).Count -eq 0) 'Dolby Vision on Windows: profiles that Kodi can and cannot send'
+    $k = & $onWin '8.6'; $k.Hdr = 'HDR10'; $right = & $onWin '8.1'; $right.Hdr = 'HDR10'
+    Check ($k.HdrHelp.Contains('8.6') -and -not $right.HdrHelp.Contains('8.6')) 'Dolby Vision 8.6: explained as an 8.1 with the wrong label'
     Check ((& $onWin '').DvHelp -eq '' -and (& $onWin '10').DvHelp.Contains('HDR10') -and (& $onWin '8.1').DvMark -ne (& $onWin '8.1 ?').DvMark) 'Dolby Vision on Windows: mark and explanation'
     # A minimal MKV start: EBML, Segment, Tracks (audio, video), an empty element and the first cluster
     $mkv = { param([int]$room) [byte[]](0x1A, 0x45, 0xDF, 0xA3, 0x80, 0x18, 0x53, 0x80, 0x67, 0x01, 255, 255, 255, 255, 255, 255, 255, 0x16, 0x54, 0xAE, 0x6B, 0x90, 0xAE, 0x86, 0xD7, 0x81, 2, 0x83, 0x81, 2, 0xAE, 0x86, 0xD7, 0x81, 1, 0x83, 0x81, 1, 0xEC, (0x80 + $room)) + (New-Object byte[] $room) + [byte[]](0x1F, 0x43, 0xB6, 0x75, 0x80) }
