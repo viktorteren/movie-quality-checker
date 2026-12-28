@@ -28,6 +28,7 @@ try {
         New-Item -ItemType Directory $out | Out-Null
         Copy-Item dist\MovieQualityChecker.exe, $probe, $ffmpeg, $TrueHdd $out
         foreach ($n in $notes) { Copy-Item $n.From (Join-Path $out $n.To) }
+        Copy-Item LICENSE "$out\LICENSE.txt"
         Copy-Item "$ff\LICENSE" "$out\ffprobe-LICENSE.txt"
         Copy-Item "$ff\README.txt" "$out\ffprobe-README.txt"
         Compress-Archive $out dist\MovieQualityChecker-portable.zip -Force

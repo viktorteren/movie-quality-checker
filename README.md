@@ -53,7 +53,7 @@ Right-click a movie, then "Choose how to open it": you see Dolby Vision with the
 - **Dolby Vision stops when another window covers the movie.** Keep other windows on another screen.
 - **8.6 is an 8.1 with the wrong label.** It is left over when a 4K Blu-ray (profile 7) is converted. The picture is the same and that Kodi build plays it in Dolby Vision; stricter players may fall back to HDR10.
 - **Colours too strong?** TVs often keep a separate picture mode for Dolby Vision: while the movie plays, choose a cinema or dark one. Pink and green faces mean that something is really wrong.
-- **Profile 10 (AV1):** test build 4 refuses it. A copy of that build changed to accept 10.1 played it in Dolby Vision in our test; if you choose such a copy, the app marks 10.1 and 10.4 with ✓.
+- **Profile 10 (AV1):** test build 4 refuses it. A copy of that build changed to accept 10.1 played it in Dolby Vision in our test, and the change is [proposed to its author](https://github.com/dane-9/xbmc-windows-dv/pull/16); if you choose such a copy, the app marks 10.1 and 10.4 with ✓.
 - The profile list was checked on test build 4 and may change in later ones.
 
 ### HDR10+
@@ -101,6 +101,8 @@ Without a window: `MovieQualityChecker.exe "D:\Movies" -csv list.csv`
 - A movie with undeclared Dolby Vision, or with the Atmos MIX, is passed to Kodi through a random address that only this PC can reach, and only while the app is open.
 
 ## Credits
+
+The code of this app is under the [MIT license](LICENSE).
 
 Tracks and sound are read by [ffmpeg and ffprobe](https://ffmpeg.org). The portable package contains the [gyan.dev build](https://www.gyan.dev/ffmpeg/builds/), licensed under GPL v3; the license text and the link to the sources are in the zip. The height of Atmos sounds is decoded by [truehdd](https://github.com/truehdd/truehdd), licensed under Apache 2.0, also in the zip.
 
