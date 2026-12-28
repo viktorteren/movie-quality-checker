@@ -19,6 +19,7 @@ namespace MovieQualityChecker
     public static class Mix
     {
         public static bool IsFront(double y, double z) { return y > 0.85 && z < 0.15; }   // on the screen: voices and music, taken from the dubbed track
+        public static bool IsHigh(double z) { return z > 0.3; }   // above the listener: rain, planes, music, hardly ever a voice
 
         // Original Atmos track to take the objects from, null if there is none that can be decoded
         public static Track Objects(IEnumerable<Track> tracks) { return tracks.Where(t => t.Atmos && t.Codec == "truehd" && !t.Extra).OrderByDescending(t => t.Lang == "eng").FirstOrDefault(); }
@@ -300,14 +301,15 @@ namespace MovieQualityChecker
             eDub = eDub * keep + a * a + b * b; eOrig = eOrig * keep + c * c + d * d;
         }
 
-        // Volume of a channel (0-7 dubbed bed, 8 and up objects) in a mode: 0 dubbed track, 1 mix, 2 original Atmos
+        // Volume of a channel (0-7 dubbed bed, 8 and up objects) in a mode: 0 dubbed track, 1 mix, 2 original Atmos, 3 wide mix.
+        // 1 = the whole dubbed track plus what the original has above; 3 = everything around from the original, with the people around speaking its language
         public float Level(int mode, int c, int block)
         {
-            if (c < BED) return mode == 0 || mode == 1 && c < 4 ? 1 : 0;
+            if (c < BED) return mode < 2 || mode == 3 && c < 4 ? 1 : 0;
             int s = c - BED; if (mode == 0 || s >= Used) return 0;
             if (s == Lfe) return mode == 2 ? Gain[block] : 0;
             int p = (block * SLOTS + s) * 3;
-            return mode == 2 || !Mix.IsFront(Pos[p + 1], Pos[p + 2]) ? Gain[block] : 0;
+            return mode == 2 || (mode == 1 ? Mix.IsHigh(Pos[p + 2]) : !Mix.IsFront(Pos[p + 1], Pos[p + 2])) ? Gain[block] : 0;
         }
         public float[] Channel(int c) { return c < BED ? Dub[c] : Obj[c - BED]; }
     }
@@ -452,7 +454,7 @@ namespace MovieQualityChecker
 
         public static string PlayerArgs = "";   // the tests start it minimised
         readonly string ffmpeg, truehdd, file, mpc; readonly Track dub, original; readonly string[] names;
-        readonly RadioButton[] choice = new RadioButton[3]; readonly NumericUpDown late = new NumericUpDown { Minimum = -500, Maximum = 500, Increment = 10, Width = 70 };
+        readonly RadioButton[] choice = new RadioButton[4]; readonly NumericUpDown late = new NumericUpDown { Minimum = -500, Maximum = 500, Increment = 10, Width = 70 };
         readonly Label state = new Label { AutoSize = false, Dock = DockStyle.Bottom, Height = 48, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 12, 0) };
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 50 };
         public readonly MixOutput Out = new MixOutput(); readonly string address; KodiDriver kodi; Process player; IntPtr hwnd; readonly double from;
@@ -463,13 +465,14 @@ namespace MovieQualityChecker
         public MixWindow(string address, string ffmpeg, string truehdd, string mpc, string file, string title, Track dub, Track original, string dubName, string originalName, double from)
         {
             this.ffmpeg = ffmpeg; this.truehdd = truehdd; this.address = address; this.mpc = mpc; this.file = file; this.dub = dub; this.original = original; this.from = from;
-            Text = "MIX Atmos: " + title; Font = new Font("Segoe UI", 10f); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen; ClientSize = new Size(660, 262);
+            Text = "MIX Atmos: " + title; Font = new Font("Segoe UI", 10f); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen; ClientSize = new Size(760, 298);
             names = new string[] {
                 string.Format(L.T("{0}, original track", "{0}, traccia originale"), dubName) + ":  " + dub.Label,
-                string.Format(L.T("MIX, not an original track: {0} in front, {1} Atmos objects around", "MIX, non \u00e8 una traccia originale: {0} davanti, oggetti 3D dell'Atmos {1} intorno"), L.It ? dubName.ToLower() : dubName, L.It ? originalName.ToLower() : originalName),
-                string.Format(L.T("{0}, original Atmos", "{0}, Atmos originale"), originalName) + ":  " + original.Label };
+                string.Format(L.T("MIX, not an original track: {0}, plus the sounds above from the {1} Atmos", "MIX, non \u00e8 una traccia originale: {0}, pi\u00f9 i suoni in alto dell'Atmos {1}"), L.It ? dubName.ToLower() : dubName, L.It ? originalName.ToLower() : originalName),
+                string.Format(L.T("{0}, original Atmos", "{0}, Atmos originale"), originalName) + ":  " + original.Label,
+                string.Format(L.T("Wide MIX: everything around from the Atmos. People around may speak {0}", "MIX ampio: tutto intorno dall'Atmos. Le persone intorno possono parlare in {0}"), L.It ? originalName.ToLower() : originalName) };
             FlowLayoutPanel p = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(12, 10, 0, 0) };
-            for (int i = 0; i < 3; i++) { int m = i; choice[i] = new RadioButton { Text = "Ctrl+Alt+" + (i + 1) + "   " + names[i], AutoSize = true, UseMnemonic = false, Margin = new Padding(3, 5, 3, 5) }; choice[i].CheckedChanged += (s, e) => { if (choice[m].Checked) SetMode(m); }; p.Controls.Add(choice[i]); }
+            for (int i = 0; i < choice.Length; i++) { int m = i; choice[i] = new RadioButton { Text = "Ctrl+Alt+" + (i + 1) + "   " + names[i], AutoSize = true, UseMnemonic = false, Margin = new Padding(3, 5, 3, 5) }; choice[i].CheckedChanged += (s, e) => { if (choice[m].Checked) SetMode(m); }; p.Controls.Add(choice[i]); }
             FlowLayoutPanel row = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 12, 0, 0) };
             row.Controls.Add(new Label { Text = L.T("Sound later than the video by (ms):", "Audio in ritardo sul video di (ms):"), AutoSize = true, Margin = new Padding(3, 6, 3, 0) }); row.Controls.Add(late);
             row.Controls.Add(new Label { Text = L.T("a negative number plays it earlier", "un numero negativo lo anticipa"), AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(8, 6, 3, 0) }); p.Controls.Add(row);
@@ -478,12 +481,12 @@ namespace MovieQualityChecker
             Out.Mode = 1; choice[1].Checked = true;
             timer.Tick += (s, e) => Tick();
             Shown += (s, e) => Open();
-            FormClosing += (s, e) => { closing = true; timer.Stop(); for (int i = 1; i <= 3; i++) UnregisterHotKey(Handle, i); if (kodi != null) { kodi.Dispose(); KodiDriver.End(player); player = null; } try { if (player != null && !player.HasExited) player.CloseMainWindow(); } catch { } MixSource x = Out.Source; Out.Dispose(); if (x != null) x.Dispose(); Cache.Save(); };
+            FormClosing += (s, e) => { closing = true; timer.Stop(); for (int i = 1; i <= choice.Length; i++) UnregisterHotKey(Handle, i); if (kodi != null) { kodi.Dispose(); KodiDriver.End(player); player = null; } try { if (player != null && !player.HasExited) player.CloseMainWindow(); } catch { } MixSource x = Out.Source; Out.Dispose(); if (x != null) x.Dispose(); Cache.Save(); };
         }
 
         void Open()
         {
-            for (int i = 1; i <= 3; i++) RegisterHotKey(Handle, i, 3 /* Ctrl+Alt */, (int)Keys.D0 + i);
+            for (int i = 1; i <= choice.Length; i++) RegisterHotKey(Handle, i, 3 /* Ctrl+Alt */, (int)Keys.D0 + i);
             try
             {
                 if (address != null) { player = KodiDriver.Start(mpc, address); kodi = new KodiDriver(KodiLink.PORT, from, (what, t, at) => { try { BeginInvoke(new Action(() => Event(what, what == STATE ? "2" : what == PLAYMODE ? (t < 0 ? "1" : "0") : "", t < 0 ? 0 : t + (what == SEEK || !playing && what == POSITION ? 0 : KodiDriver.Clock - at)))); } catch (InvalidOperationException) { } }); }   // the window may be closing
@@ -511,7 +514,7 @@ namespace MovieQualityChecker
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == 0x312) { int k = m.WParam.ToInt32() - 1; if (k >= 0 && k < 3) choice[k].Checked = true; return; }
+            if (m.Msg == 0x312) { int k = m.WParam.ToInt32() - 1; if (k >= 0 && k < choice.Length) choice[k].Checked = true; return; }
             if (m.Msg != 0x4A) { base.WndProc(ref m); return; }
             CopyData c = (CopyData)Marshal.PtrToStructure(m.LParam, typeof(CopyData)); m.Result = (IntPtr)1; if (closing) return;
             string s = c.Data == IntPtr.Zero ? "" : Marshal.PtrToStringUni(c.Data, c.Size / 2).TrimEnd('\0'); double t; bool number = double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out t);

@@ -159,6 +159,9 @@ function Test-Pure {
     $dubs = @($Mx::Dubs($list)); Check ($Mx::Objects($list) -eq $atmos -and $dubs.Count -eq 1 -and $dubs[0].Lang -eq 'ita' -and $dubs[0].Codec -eq 'eac3') 'MIX: offered for the languages without their own Atmos, with their best track'
     Check (@($Mx::Dubs([MovieQualityChecker.Track[]]@((New-Track eng eac3 6 'Dolby Digital Plus + Dolby Atmos'), (New-Track ita ac3 6)))).Count -eq 0) 'MIX: not offered with Atmos in DD+'
     Check ($Mx::IsFront(1, 0) -and -not $Mx::IsFront(1, 0.5) -and -not $Mx::IsFront(0, 0)) 'MIX: only the sounds on the screen are replaced'
+    $src = [Runtime.Serialization.FormatterServices]::GetUninitializedObject([MovieQualityChecker.MixSource]); $T0 = $src.GetType(); $T0.GetField('Pos').SetValue($src, [single[]]@(0, 1, 0, 0, 0, 0, 0, 0, 1)); $T0.GetField('Gain').SetValue($src, [single[]]@(1)); $src.Lfe = -1; $src.Used = 3   # objects: screen, behind, above
+    $levels = foreach ($mode in 0..3) { (@(0, 2, 4, 7, 8, 9, 10) | ForEach-Object { $src.Level($mode, $_, 0) }) -join '' }
+    Check (($levels -join ' ') -eq '1111000 1111001 0000111 1100011') 'MIX: the dubbed track with only the sounds above, or with everything around'
     $rnd = New-Object Random 7; $one = New-Object 'float[]' 60000; $two = New-Object 'float[]' 60000; for ($i = 0; $i -lt 60000; $i++) { $one[$i] = $rnd.NextDouble() - 0.5; if ($i -ge 1563) { $two[$i] = $one[$i - 1563] / 3 } }
     $sharp = 0.0; Check ($Mx::Delay($one, $two, (New-Object 'double[]' 131072), 14400, [ref]$sharp) -eq 1563 -and $sharp -gt 12) 'MIX: delay between the two tracks found to the sample'
     Check ($Sc::Layer($fel) -eq 'FEL' -and $Sc::Layer($mel) -eq 'MEL' -and $Sc::Layer($none) -eq '') 'Layer: FEL, MEL, no fields'
@@ -376,6 +379,67 @@ function Test-Gaps {
     Check ($null -ne $Ca::Get('old|1|1') -and $null -eq $Ca::Get('old|1|1').Gaps -and $null -eq $Ca::Get('old|1|1').Scenes) 'index written by 0.5.1 loads'
 }
 
+function Test-Tracks {
+    $d = (New-Item -ItemType Directory "$Dir\tracks").FullName; $T = [MovieQualityChecker.TrackCopy]
+    function Keep($numbers) { , [int[]]@($numbers) }
+    function Hash-Audio($file, $stream) { ((ffmpeg -v error -nostdin -i $file -map "0:a:$stream" -c copy -f streamhash -) -join "`n") }
+    function Refused([scriptblock]$what) { try { & $what; $false } catch [IO.IOException] { $true } catch [OperationCanceledException] { $true } }
+    function Flags($file) { ((& $pr -v error -show_entries stream_disposition=default -of csv=p=0 $file | Where-Object { $_ }) -join ' ') }
+
+    [IO.File]::WriteAllText("$d\one.srt", "1`n00:00:01,000 --> 00:00:03,000`none`n")
+    [IO.File]::WriteAllText("$d\two.srt", "1`n00:00:02,000 --> 00:00:04,000`ntwo`n")
+    [IO.File]::WriteAllText("$d\chapters.ffmeta", ";FFMETADATA1`n[CHAPTER]`nTIMEBASE=1/1000`nSTART=0`nEND=11000`ntitle=Chapter`n")
+    ffmpeg -v error -y -f lavfi -i testsrc=size=160x120:rate=10 -f lavfi -i sine=frequency=300 -f lavfi -i sine=frequency=400 -f lavfi -i sine=frequency=500 -i "$d\one.srt" -i "$d\two.srt" -i "$d\chapters.ffmeta" -t 12 -map 0:v -map 1:a -map 2:a -map 3:a -map 4 -map 5 -map_metadata 6 -c:v mpeg4 -c:a ac3 -c:s srt -metadata:s:a:0 language=rus -metadata:s:a:0 title=Russian -metadata:s:a:1 language=eng -metadata:s:a:1 title=English -metadata:s:a:2 language=ita -metadata:s:a:2 title=Italian -disposition:v:0 default -disposition:a:0 default -disposition:s:0 0 -disposition:s:1 0 "$d\trim.mkv"
+    if ($LASTEXITCODE) { throw 'ffmpeg: trim.mkv' }
+    $before = (Get-FileHash "$d\trim.mkv").Hash; $h0 = Hash-Audio "$d\trim.mkv" 0; $h2 = Hash-Audio "$d\trim.mkv" 2; $flags = Flags "$d\trim.mkv"
+    $copy = New-Object MovieQualityChecker.TrackCopy('ffmpeg', $pr); $part = $copy.Trim("$d\trim.mkv", (Keep @(0, 2)), "$d\trimmed.mkv")
+    Check ($part -eq "$d\trimmed.mkv.mqc.part" -and (Hash-Audio $part 0) -eq $h0 -and (Hash-Audio $part 1) -eq $h2 -and $flags -eq '1 1 0 0 0 0' -and (Flags $part) -eq '1 1 0 0 0' -and (Get-FileHash "$d\trim.mkv").Hash -eq $before) 'tracks: trim preserves the kept streams, flags and source'
+    [IO.File]::WriteAllText("$d\exists.mkv", 'x')
+    $exists = Refused { $copy.Trim("$d\trim.mkv", (Keep @(0)), "$d\exists.mkv") | Out-Null }
+    $empty = Refused { $copy.Trim("$d\trim.mkv", (Keep @()), "$d\empty.mkv") | Out-Null }
+    Copy-Item "$Dir\src\a.mkv" "$d\cut.mkv"; $cut = [IO.File]::Open("$d\cut.mkv", 'Open', 'ReadWrite'); try { $cut.SetLength([long]($cut.Length * .6)) } finally { $cut.Close() }
+    $short = Refused { $copy.Trim("$d\cut.mkv", (Keep @(0)), "$d\cut-out.mkv") | Out-Null }
+    Check ($exists -and $empty -and $short -and -not (Test-Path "$d\empty.mkv.mqc.part") -and -not (Test-Path "$d\cut-out.mkv.mqc.part")) 'tracks: trim refuses existing target, no audio and incomplete source'
+
+    $noise = 'anoisesrc=color=white:sample_rate=48000:seed=17:d=90,volume=0.02+0.2*abs(sin(3.1*t+4*sin(0.53*t))*sin(1.7*t+5*sin(0.31*t))):eval=frame'
+    ffmpeg -v error -y -f lavfi -i testsrc=size=160x120:rate=10 -f lavfi -i $noise -t 90 -c:v mpeg4 -q:v 8 -c:a flac -metadata:s:a:0 language=eng -disposition:v:0 default -disposition:a:0 default "$d\a.mkv"
+    if ($LASTEXITCODE) { throw 'ffmpeg: a.mkv' }
+    ffmpeg -v error -y -f lavfi -i testsrc=size=160x120:rate=10 -f lavfi -i $noise -af adelay=1500 -t 90 -c:v mpeg4 -q:v 8 -c:a flac -metadata:s:a:0 language=ita -disposition:v:0 default -disposition:a:0 default "$d\b.mkv"
+    if ($LASTEXITCODE) { throw 'ffmpeg: b.mkv' }
+    $shift = 0.0; $one = $copy.Merge("$d\a.mkv", (Keep @(0)), "$d\b.mkv", (Keep @(0)), $false, "$d\ab.mkv", [ref]$shift)
+    $abFlags = Flags $one; $probe = & $pr -v error -select_streams a -show_entries stream_tags=language -of csv=p=0 $one
+    Check ([math]::Abs($shift + 1.5) -le .03 -and @($probe).Count -eq 2 -and $probe[0] -eq 'eng' -and $probe[1] -eq 'ita' -and $abFlags -eq '1 1 0') 'tracks: B starts 1.5 seconds later, so its timestamps move -1.5 seconds'
+    Check ([double](& $pr -v error -select_streams v -show_entries packet=pts_time -read_intervals '%+#1' -of csv=p=0 $one).Trim(',') -eq 0) 'tracks: the video still starts at zero'
+    $shift = 0.0; $ba = $copy.Merge("$d\b.mkv", (Keep @(0)), "$d\a.mkv", (Keep @(0)), $false, "$d\ba.mkv", [ref]$shift)
+    Check ([math]::Abs($shift - 1.5) -le .03 -and @(& $pr -v error -select_streams a -show_entries stream=index -of csv=p=0 $ba).Count -eq 2) 'tracks: reverse merge moves A forward 1.5 seconds'
+    $other = $noise.Replace('seed=17', 'seed=31').Replace('3.1*t', '2.3*t').Replace('0.53', '0.81').Replace('1.7*t', '1.1*t'); ffmpeg -v error -y -f lavfi -i testsrc=size=160x120:rate=10 -f lavfi -i $other -t 90 -c:v mpeg4 -q:v 8 -c:a flac "$d\other.mkv"
+    ffmpeg -v error -y -i "$d\a.mkv" -filter:a atempo=1.04 -c:v copy -c:a flac "$d\fast.mkv"
+    $unrelated = Refused { $copy.Merge("$d\a.mkv", (Keep @(0)), "$d\other.mkv", (Keep @(0)), $false, "$d\bad.mkv", [ref]$shift) | Out-Null }
+    $speed = Refused { $copy.Merge("$d\a.mkv", (Keep @(0)), "$d\fast.mkv", (Keep @(0)), $false, "$d\fast-out.mkv", [ref]$shift) | Out-Null }
+    Check ($unrelated -and $speed -and -not (Test-Path "$d\bad.mkv.mqc.part") -and -not (Test-Path "$d\fast-out.mkv.mqc.part")) 'tracks: unrelated or differently paced files are refused'
+    ffmpeg -v error -y -i "$d\a.mkv" -af "aselect='not(between(t,50,51))',asetpts=N/SR/TB" -c:v copy -c:a flac "$d\cutlater.mkv"
+    $why = ''; try { [void]$copy.Merge("$d\a.mkv", (Keep @(0)), "$d\cutlater.mkv", (Keep @(0)), $false, "$d\later-out.mkv", [ref]$shift) } catch { $why = $_.Exception.InnerException.Message }
+    Check ($why -match 'different cut' -and -not (Test-Path "$d\later-out.mkv.mqc.part")) 'tracks: same beginning but one second missing later is refused'
+
+    $M = [MovieQualityChecker.Mover]; $nobin = [Func[string, bool]] { $false }; $o = "$d\old.mkv"; $n = "$d\old.mkv.mqc.part"; $left = { (Get-ChildItem $d -Filter 'old*' | Sort-Object Name | ForEach-Object { "$($_.Name)=$([IO.File]::ReadAllText($_.FullName))" }) -join ' ' }
+    [IO.File]::WriteAllText($o, 'old'); $lost = Refused { $M::Swap($o, $n, $nobin) }; $was = & $left
+    [IO.File]::WriteAllText($n, 'new'); $open = [IO.File]::OpenRead($o); try { $busy = Refused { $M::Swap($o, $n, $nobin) } } finally { $open.Close() }; $still = "$([IO.File]::ReadAllText($o)) $([IO.File]::ReadAllText($n))"
+    Check ($lost -and $was -eq 'old.mkv=old' -and $busy -and $still -eq 'old new' -and @(Get-ChildItem $d -Filter 'old*').Count -eq 2) 'tracks: nothing is lost if the original cannot be replaced'
+    $M::Swap($o, $n, $nobin); Check ((& $left) -eq 'old.mkv=new') 'tracks: the new file takes the place of the original'
+
+    $C = [MovieQualityChecker.TrackChoice]; $film = { param($hdr, $kbps, $langs) $f = New-Object MovieQualityChecker.Film; $f.Name = 'x.mkv'; $f.FullPath = "$d\x.mkv"; $f.Hdr = $hdr; $f.Video = $kbps; $f.Seconds = 7200; $f.Size = 20GB; $f.Tracks = New-Object 'Collections.Generic.List[MovieQualityChecker.Track]'
+        foreach ($l in $langs) { $x = New-Object MovieQualityChecker.Track; $x.Lang = $l.Split('+')[0]; $x.Codec = 'ac3'; $x.Kbps = 640; $x.Ch = 6; $x.Stream = $f.Tracks.Count; if ($l -like '*+') { $x.Profile = 'Dolby Atmos' }; $f.Tracks.Add($x) }; $f }
+    $one = & $film 'HDR10' 9000 @('rus', 'jpn+', 'ita', '', 'eng'); $two = & $film 'SDR' 20000 @('fra')
+    Check ("$($C::Defaults($one.Tracks, [string[]]('ita', 'eng')))" -eq 'False True True True True') 'tracks: proposes to keep the shown languages, those not stated and the Atmos track'
+    Check ($C::Better($one, 1920 * 1080, $two, 3840 * 2160) -eq 1 -and $C::Better($one, 3840 * 1600, $two, 3840 * 2160) -eq 0 -and $C::Better($two, 100, (& $film 'SDR' 30000 @('fra')), 100) -eq 1) 'tracks: best video by resolution, then HDR, then bitrate'
+    $w1 = New-Object MovieQualityChecker.TrackChoice([MovieQualityChecker.Film[]]@($one), [int[]]@(3840), [int[]]@(2160), [string[]]('ita', 'eng')); $w2 = New-Object MovieQualityChecker.TrackChoice([MovieQualityChecker.Film[]]($one, $two), [int[]](3840, 3840), [int[]](2160, 2160), [string[]]('ita', 'eng'))
+    Check ("$($w1.Kept(0))" -eq '1 2 3 4' -and $w1.AcceptButton.Enabled -and "$($w2.Kept(0))|$($w2.Kept(1))|$($w2.Video)" -eq '0 1 2 3 4|0|0') 'tracks: windows with the right tracks ticked'
+    0..4 | ForEach-Object { $w1.List.SetItemChecked($_, $true) }; $full = $w1.AcceptButton.Enabled; 0..4 | ForEach-Object { $w1.List.SetItemChecked($_, $false) }; Check (-not $full -and -not $w1.AcceptButton.Enabled) 'tracks: cannot create with nothing to remove or nothing to keep'; $w1.Dispose(); $w2.Dispose()
+    $stopped = New-Object MovieQualityChecker.TrackCopy('ffmpeg', $pr); $later = New-Object Threading.CancellationTokenSource 200; [void]$later.Token.Register([Delegate]::CreateDelegate([Action], $stopped, 'Stop'))   # no script block: another thread cannot run it
+    $cancelled = $false; try { $stopped.Align("$d\a.mkv", 0, "$d\b.mkv", 0, 90) | Out-Null } catch [OperationCanceledException] { $cancelled = $true }
+    Check ($cancelled -and -not (Test-Path "$d\stop.mkv.mqc.part")) 'tracks: Stop cancels alignment without a partial file'
+}
+
 function New-Series([int]$n, [double]$value, [int]$from = 0, [int]$to = -1) {
     $a = New-Object double[] $n
     if ($to -lt 0) { $to = $n }
@@ -453,7 +517,7 @@ function Test-Scenes {
 }
 
 try {
-    if ($Part -eq 1) { Test-Pure; Test-Delete; Test-Rename; Test-Drive } elseif ($Part -eq 2) { Test-Watch } else { Test-Scenes; Test-Gaps }   # scenes first: it expects an index without any result
+    if ($Part -eq 1) { Test-Pure; Test-Delete; Test-Rename; Test-Drive } elseif ($Part -eq 2) { Test-Watch } else { Test-Scenes; Test-Gaps; Test-Tracks }   # scenes first: it expects an index without any result
 } finally {
     Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
 }

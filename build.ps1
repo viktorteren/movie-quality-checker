@@ -6,7 +6,7 @@ Push-Location $PSScriptRoot
 try {
     New-Item -ItemType Directory -Force dist | Out-Null
     & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ /platform:anycpu /codepage:65001 /win32icon:assets\MovieQualityChecker.ico `
-        /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Xml.dll /r:System.Xml.Linq.dll /r:Microsoft.VisualBasic.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /out:dist\MovieQualityChecker.exe src\MovieQualityChecker.cs src\Mix.cs
+        /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Xml.dll /r:System.Xml.Linq.dll /r:Microsoft.VisualBasic.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /out:dist\MovieQualityChecker.exe src\MovieQualityChecker.cs src\Mix.cs src\Tracks.cs
     if ($LASTEXITCODE) { throw 'Compilation failed' }
     if ($Zip) {
         $probe = (Get-Command ffprobe.exe -CommandType Application | Select-Object -First 1).Source

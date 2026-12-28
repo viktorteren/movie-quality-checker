@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.6.9.0")]
+[assembly: AssemblyVersion("0.7.0.0")]
 
 namespace MovieQualityChecker
 {
@@ -1695,9 +1695,9 @@ namespace MovieQualityChecker
                 else if (first != "") { txtPath.Text = first; StartScan(true); }
             };
             watch.Tick += (s, e) => WatchTick(); watch.Start();
-            FormClosing += (s, e) => { watch.Stop(); Scanner.Cancel = true; Cache.Save(); };
+            FormClosing += (s, e) => { if (copying != null && !copying.MayClose(e.CloseReason == CloseReason.UserClosing)) { e.Cancel = true; return; } watch.Stop(); Scanner.Cancel = true; Cache.Save(); };
 #if !LINUX
-            FormClosing += (s, e) => { if (mixing != null) mixing.Close(); };
+            FormClosing += (s, e) => { if (!e.Cancel && mixing != null) mixing.Close(); };
 #endif
             // the child processes end and the temporary folder is deleted before leaving
             FormClosed += (s, e) => { Thread a = analysis; if (a != null && a.IsAlive) { StopAnalysis(); a.Join(5000); } };
@@ -1821,7 +1821,7 @@ namespace MovieQualityChecker
             return dir.StartsWith(r + Os.S, StringComparison.OrdinalIgnoreCase) ? dir.Substring(r.Length + 1) : dir;
         }
 
-        static string Title(string id)
+        public static string Title(string id)
         {
             switch (id)
             {
@@ -2037,7 +2037,7 @@ namespace MovieQualityChecker
             menuItem.DropDownItems.Add(new ToolStripSeparator());
             menuItem.DropDownItems.Add(L.T("Reset columns", "Ripristina le colonne"), null, (s, e) => ResetColumns());
         }
-        static string Fmt(long b) { return b >= 1073741824L ? (b / 1073741824.0).ToString("N1") + " GB" : (b / 1048576.0).ToString("0") + " MB"; }
+        public static string Fmt(long b) { return b >= 1073741824L ? (b / 1073741824.0).ToString("N1") + " GB" : (b / 1048576.0).ToString("0") + " MB"; }
         string Noun(int n) { return cur.ForAudio ? (n == 1 ? L.T("track", "brano") : L.T("tracks", "brani")) : cur == Group.All[0] ? (n == 1 ? "file" : L.T("files", "file")) : n == 1 ? L.T("movie", "film") : L.T("movies", "film"); }
         string Count(int n) { return n + " " + Noun(n); }
         List<Film> Sel() { return lv.SelectedItems.Cast<ListViewItem>().Select(i => (Film)i.Tag).ToList(); }
@@ -2693,6 +2693,77 @@ namespace MovieQualityChecker
             }
         }
 
+        TrackWindow copying;
+        static bool CanCopy(Film f) { return !f.IsAudio && !f.IsDisc && f.Err == null && f.Key != null && f.FullPath.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase); }
+        // One movie: a new file with fewer audio tracks, which can then replace it. Two: a third file with the best video and the sound of both
+        void CopyTracks(int count)
+        {
+            List<Film> s = Sel(); string name = "Movie quality checker", ffmpeg = Tools.Find("ffmpeg", AppDomain.CurrentDomain.BaseDirectory); if (s.Count != count || Busy || moving || probe == null || copying != null || !s.All(CanCopy)) return;
+            if (ffmpeg == null) { MessageBox.Show(this, Tools.MissingText("ffmpeg", L.T("copies the tracks", "copia le tracce")), name, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            Film[] now = new Film[count]; int[] width = new int[count], height = new int[count]; lblStatus.Text = L.T("Reading the tracks...", "Leggo le tracce..."); Cursor = Cursors.AppStarting;
+            Task.Factory.StartNew(() => { for (int i = 0; i < count; i++) now[i] = TrackCopy.Read(s[i].FullPath, probe, out width[i], out height[i]); }).ContinueWith(done =>
+            {
+                Cursor = Cursors.Default; lblStatus.Text = ""; if (IsDisposed) return;
+                if (done.IsFaulted) { MessageBox.Show(this, done.Exception.GetBaseException().Message, name, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                if (copying != null || Busy || moving) return;
+                for (int i = 0; i < count; i++) if (s[i].Tracks.Count == now[i].Tracks.Count) for (int k = 0; k < now[i].Tracks.Count; k++) { Track known = s[i].Tracks[k], t = now[i].Tracks[k]; if (known.Set) t.Lang = known.Lang; if (t.Kbps == 0) t.Kbps = known.Kbps; }   // what the index knows more than the file
+                using (TrackChoice d = new TrackChoice(now, width, height, ShownLangs()))
+                {
+                    if (d.ShowDialog(this) != DialogResult.OK) return;
+                    int v = d.Video; Film main = now[v]; int[] keep = d.Kept(v); TrackCopy copy = new TrackCopy(ffmpeg, probe); string part = null; double shift = 0;
+                    string target = TrackChoice.NewName(main.FullPath, count == 2 ? L.T("merged", "unito") : L.T("fewer tracks", "meno tracce")); long written = File.GetLastWriteTimeUtc(main.FullPath).Ticks;
+                    copying = new TrackWindow(copy, count == 2 ? Path.GetFileName(target) : main.Name); copying.FormClosed += (x, e) => copying = null; copying.Show();
+                    if (count == 2) { string other = now[1 - v].FullPath; int[] keepOther = d.Kept(1 - v); bool subtitles = d.Subtitles.Checked; copying.Work(() => { part = copy.Merge(main.FullPath, keep, other, keepOther, subtitles, target, out shift); File.Move(part, target); }, false, error => Merged(error, target, shift)); }
+                    else copying.Work(() => part = copy.Trim(main.FullPath, keep, target), false, error => Trimmed(error, main, written, keep, part, target));
+                }
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+        // The copy has ended: closes its window, and shows the error unless the user stopped it
+        bool Failed(Exception error)
+        {
+            if (error == null) return false;
+            copying.Close(); if (error is OperationCanceledException) lblStatus.Text = L.T("Copy stopped, nothing has changed.", "Copia interrotta, non \u00e8 cambiato niente.");
+            else MessageBox.Show(this, error.Message, "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return true;
+        }
+        void Merged(Exception error, string target, double shift)
+        {
+            if (Failed(error)) return; copying.Close(); lblStatus.Text = L.T("Created ", "Creato ") + target;
+            MessageBox.Show(this, string.Format(L.T("The new file is ready and checked ({0}):\n\n{1}\n\nThe two original files are still there.", "Il nuovo file \u00e8 pronto e controllato ({0}):\n\n{1}\n\nI due file originali sono ancora al loro posto."), Fmt(new FileInfo(target).Length), target)
+                + (Math.Abs(shift) < 0.02 ? "" : string.Format(L.T("\n\nThe sound of the other file was moved by {0:0.00} seconds to stay in sync.", "\n\nL'audio dell'altro file \u00e8 stato spostato di {0:0.00} secondi per restare in sincrono."), shift)), "Movie quality checker");
+        }
+        void Trimmed(Exception error, Film old, long written, int[] keep, string part, string target)
+        {
+            if (Failed(error)) return;
+            long size = new FileInfo(part).Length; bool bin = Mover.HasBin(old.FullPath);
+            DialogResult answer = MessageBox.Show(this, string.Format(L.T("The new file is ready and checked: {0} instead of {1}, {2} less.\n\n{3}\n\nReplace the original?\n\n", "Il nuovo file \u00e8 pronto e controllato: {0} invece di {1}, {2} in meno.\n\n{3}\n\nSostituisco l'originale?\n\n"), Fmt(size), Fmt(old.Size), Fmt(old.Size - size), old.Name)
+                + (bin ? L.T("The original goes to the Recycle Bin.", "L'originale va nel Cestino.") : L.T("The original will be DELETED FOR GOOD: there is no Recycle Bin on that drive.", "L'originale verr\u00e0 ELIMINATO PER SEMPRE: su quel disco non c'\u00e8 il Cestino."))
+                + L.T("\n\nNo = keep both files.", "\n\nNo = tieni entrambi i file."), "Movie quality checker", MessageBoxButtons.YesNo, bin ? MessageBoxIcon.Question : MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            FileInfo was = new FileInfo(old.FullPath); bool changed = !was.Exists || was.Length != old.Size || was.LastWriteTimeUtc.Ticks != written;
+            if (answer != DialogResult.Yes || changed || Busy || moving)
+            {
+                try { File.Move(part, target); part = target; } catch { }
+                copying.Close(); lblStatus.Text = L.T("Created ", "Creato ") + part;
+                if (answer == DialogResult.Yes) MessageBox.Show(this, L.T("The original has changed or the app is busy: it was not replaced. The new file is here:\n\n", "L'originale \u00e8 cambiato o l'app \u00e8 occupata: non l'ho sostituito. Il nuovo file \u00e8 qui:\n\n") + part, "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            StopQuiet(); moving = true; string key = old.Name + "|" + size + "|" + File.GetLastWriteTimeUtc(part).Ticks;
+            copying.Work(() => Mover.Swap(old.FullPath, part, Mover.HasBin), true, failed =>
+            {
+                moving = false; if (Failed(failed)) return; copying.Close();
+                foreach (Film f in films.Where(x => x.FullPath.Equals(old.FullPath, StringComparison.OrdinalIgnoreCase)))   // the data already read stay
+                {
+                    if (f.Tracks.Count == old.Tracks.Count)
+                    {
+                        Track heard = Speakers.Pick(f.Tracks); List<Track> kept = f.Tracks.Where((t, i) => keep.Contains(old.Tracks[i].Stream)).ToList();
+                        if (!kept.Contains(heard)) f.Scenes = null; f.Tracks = kept; f.Gaps = ""; f.Key = key; Cache.Put(key, f);
+                    }
+                    f.Size = size;
+                }
+                Cache.Save(); BuildDirs(); BuildTree(); FillList(); Remember(); lblStatus.Text = string.Format(L.T("{0}: {1} less", "{0}: {1} in meno"), old.Name, Fmt(old.Size - size));
+            });
+        }
+
         void DeleteSelected()
         {
             List<Film> s = Sel(); if (s.Count == 0 || Busy || moving) return;
@@ -2822,6 +2893,21 @@ namespace MovieQualityChecker
                 gone.AddRange(paths.Where(x => !File.Exists(x) && !Directory.Exists(x)));
             }
             return gone;
+        }
+
+        // Puts the new file in the place of the original. At every failure a complete original or the new file is left
+        public static void Swap(string original, string part, Func<string, bool> bin)
+        {
+            if (!File.Exists(part) || !File.Exists(original)) throw new IOException(L.T("File not found: ", "File non trovato: ") + (File.Exists(part) ? original : part));
+            string old = original + ".mqc.old"; bool recycle = bin(original);
+            try
+            {
+                if (recycle) { Recycle(new List<string> { original }); if (File.Exists(original)) throw new IOException(L.T("the original is in use or was not moved to the Recycle Bin", "l'originale \u00e8 in uso o non \u00e8 stato messo nel Cestino")); }
+                else File.Move(original, old);
+                try { File.Move(part, original); } catch { if (!recycle) File.Move(old, original); throw; }
+            }
+            catch (Exception ex) { throw new IOException(L.T("The original was not replaced: ", "L'originale non \u00e8 stato sostituito: ") + ex.Message + L.T("\n\nThe new file is here:\n", "\n\nIl nuovo file \u00e8 qui:\n") + part); }
+            if (!recycle) try { File.Delete(old); } catch (Exception ex) { throw new IOException(L.T("The new file is in place, but the old one could not be deleted: ", "Il nuovo file \u00e8 al suo posto, ma non sono riuscito a eliminare quello vecchio: ") + ex.Message + "\n\n" + old); }
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
