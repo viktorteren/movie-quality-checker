@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.0.0")]
+[assembly: AssemblyVersion("0.7.1.0")]
 
 namespace MovieQualityChecker
 {
@@ -1545,6 +1545,9 @@ namespace MovieQualityChecker
             menu.Items.Add(new ToolStripSeparator());
             ToolStripItem rename = menu.Items.Add(L.T("Rename...  (F2)", "Rinomina...  (F2)"), null, (s, e) => RenameSelected());
             menu.Opening += (s, e) => rename.Enabled = !Busy && !moving && lv.SelectedItems.Count == 1;
+            ToolStripItem trim = menu.Items.Add(L.T("Remove audio tracks...  (one MKV)", "Togli tracce audio...  (un MKV)"), null, (s, e) => CopyTracks(1));
+            ToolStripItem merge = menu.Items.Add(L.T("Merge two versions...  (select two MKV)", "Unisci due versioni...  (seleziona due MKV)"), null, (s, e) => CopyTracks(2));
+            menu.Opening += (s, e) => { List<Film> f = Sel(); bool free = !Busy && !moving && probe != null && copying == null && f.All(CanCopy); trim.Enabled = free && f.Count == 1 && f[0].Tracks.Count > 1; merge.Enabled = free && f.Count == 2; };
             menu.Items.Add(L.T("Move selected to...", "Sposta selezionati in..."), null, (s, e) => MoveSelected());
             ToolStripItem erase = menu.Items.Add(L.T("Delete...", "Elimina..."), null, (s, e) => DeleteSelected());
             menu.Opening += (s, e) => erase.Enabled = !Busy && !moving && lv.SelectedItems.Count > 0;

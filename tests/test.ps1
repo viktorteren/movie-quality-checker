@@ -313,6 +313,16 @@ function Test-Watch {
     Check ((Get-Langs 'new2.mkv') -eq 'fra!') 'language chosen: kept when the file is renamed'
     [IO.File]::Move("$R\B\new2.mkv", "$R\B\new.mkv"); $null = Step-Win { (Get-Names) -notlike '*new2.mkv*' }
     Open-Menu 'new.mkv'; $item.DropDownItems[$item.DropDownItems.Count - 1].PerformClick(); Check ((Get-Langs 'new.mkv') -eq '') 'language back to not stated'
+    # the two commands that copy tracks, from the menu the user opens to their window
+    $menu = Get-F 'menu'; $trim, $merge = 'Remove audio*', 'Merge two*' | ForEach-Object { $like = $_; $menu.Items | Where-Object { $_.Text -like $like } }
+    function Get-Offer($names) { foreach ($i in $lv.Items) { $i.Selected = $names -contains $i.Tag.Name }; [void][Windows.Forms.ToolStripDropDown].GetMethod('OnOpening', $fl).Invoke($menu, [object[]]@((New-Object ComponentModel.CancelEventArgs).PSObject.BaseObject)); "$($trim.Enabled) $($merge.Enabled)" }
+    $offers = (Get-Offer 'lone.mkv'), (Get-Offer 'new.mkv'), (Get-Offer 'lone.mkv', 'new.mkv'), (Get-Offer @()) -join '|'
+    Check ($offers -eq 'True False|False False|False True|False False') "tracks: menu entries for one and for two movies: $offers"
+    $script:seen = @(); $shut = New-Object Windows.Forms.Timer; $shut.Interval = 50; $shut.add_Tick({ foreach ($o in @([Windows.Forms.Application]::OpenForms)) { if ($o -is [MovieQualityChecker.TrackChoice] -and $o.Visible) { $script:seen += $o.Text; $o.Close() } } }); $shut.Start()
+    foreach ($one in @(, @($trim, @('lone.mkv'))) + @(, @($merge, @('lone.mkv', 'new.mkv')))) {
+        [Threading.SynchronizationContext]::SetSynchronizationContext((New-Object Windows.Forms.WindowsFormsSynchronizationContext)); [void](Get-Offer $one[1]); $n = $script:seen.Count; $one[0].PerformClick(); $null = Step-Win { $script:seen.Count -gt $n } 10
+    }
+    $shut.Dispose(); Check (($script:seen -join '|') -eq 'Remove audio tracks|Merge two versions') "tracks: the menu entries open their window: $($script:seen -join '|')"
     Open-Menu '*.mkv'; Check ($item.Text -match '\((\d+) files\)' -and [int]$Matches[1] -ge 4) "language of more files together: $($item.Text)"
     $all = $T.GetMethod('AllLanguages', ([Reflection.BindingFlags]'Static,NonPublic')).Invoke($null, @()); $code = { param($x) $T.GetMethod('LangCode', ([Reflection.BindingFlags]'Static,NonPublic')).Invoke($null, @($x, $all)) }
     Check ((& $code 'japanese') -eq 'jpn' -and (& $code 'GER') -eq 'deu' -and (& $code 'und') -eq '' -and (& $code 'nonsense') -eq '') "typed language: name or code, $($all.Count) known"
