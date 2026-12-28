@@ -166,7 +166,12 @@ function Test-Pure {
     $rank = foreach ($x in '7|FEL|HDR10', '7|MEL|HDR10', '8.1||HDR10', '5||', '8.4||HLG', '||HDR10+', '||HDR10', '||HLG', '||SDR') { $q = $x.Split('|'); $k = New-Object MovieQualityChecker.Film; $k.Dv = $q[0]; $k.El = $q[1]; $k.Hdr = $q[2]; $k.HdrRank }
     $k = New-Object MovieQualityChecker.Film; $k.Dv = '8.6'; $k.Hdr = 'HDR10+'
     Check (($rank -join ' ') -eq (($rank | Sort-Object -Descending -Unique) -join ' ') -and $k.HdrRank -eq $rank[2]) 'HDR order: DV 7 FEL, 7 MEL, 8.1 like 8.6, 5, 8.4, then the formats without Dolby Vision'
-    $k.Dv = '10'; Check ($k.HdrRank -eq $rank[6]) 'HDR order: a Dolby Vision that does not work from Windows counts as HDR10'
+    $k.Dv = '8.2'; Check ($k.HdrRank -eq $rank[6]) 'HDR order: a Dolby Vision that does not work from Windows counts as HDR10'
+    $k.Dv = '10.1'; Check ($k.HdrRank -lt $rank[4] -and $k.HdrRank -gt $rank[5]) 'HDR order: DV 10 after the other Dolby Vision profiles, before HDR10+'
+    $fake = Join-Path $env:TEMP ("kodi10-" + [guid]::NewGuid() + ".exe"); $bytes = New-Object byte[] 0x1137b58
+    [IO.File]::WriteAllBytes($fake, $bytes); $refuses = [MovieQualityChecker.Film]::KodiTakes10($fake); [MovieQualityChecker.Film]::KodiTakes10('') | Out-Null
+    [byte[]](0x8D,0x41,0xF8,0xA9,0xFD,0xFF,0xFF,0xFF) | ForEach-Object { $j = 0x1137b50 } { $bytes[$j++] = $_ }; [IO.File]::WriteAllBytes($fake, $bytes)
+    Check (-not $refuses -and [MovieQualityChecker.Film]::KodiTakes10($fake) -and -not [MovieQualityChecker.Film]::KodiTakes10('')) 'DV 10: recognises the Kodi that accepts it'; Remove-Item $fake
     $film = New-Object MovieQualityChecker.Film; $film.Dv = '7'; $film.El = 'FEL'; $film.Hdr = 'HDR10'
     Check ($film.HdrHelp -clike '*FEL:*' -and $film.HdrHelp -clike '*HDR10:*' -and $film.HdrHelp -cnotlike '*MEL:*') 'HdrHelp of a DV 7 FEL'
 

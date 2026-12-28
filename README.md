@@ -53,6 +53,7 @@ Right-click a movie, then "Choose how to open it": you see Dolby Vision with the
 - **Dolby Vision stops when another window covers the movie.** Keep other windows on another screen.
 - **8.6 is an 8.1 with the wrong label.** It is left over when a 4K Blu-ray (profile 7) is converted. The picture is the same and that Kodi build plays it in Dolby Vision; stricter players may fall back to HDR10.
 - **Colours too strong?** TVs often keep a separate picture mode for Dolby Vision: while the movie plays, choose a cinema or dark one. Pink and green faces mean that something is really wrong.
+- **Profile 10 (AV1):** test build 4 refuses it. A copy of that build changed to accept 10.1 played it in Dolby Vision in our test; if you choose such a copy, the app marks 10.1 and 10.4 with ✓.
 - The profile list was checked on test build 4 and may change in later ones.
 
 ### HDR10+

@@ -401,7 +401,17 @@ namespace MovieQualityChecker
         }
         // Profiles that the Kodi build with Dolby Vision output (test build 4) sends to the TV
         static readonly string[] KODI_DV = { "5", "7", "8.1", "8.4", "8.6" };
-        public bool DvOnWindows { get { return KODI_DV.Contains(Dv); } }
+        public bool DvOnWindows { get { return KODI_DV.Contains(Dv) || (Dv == "10.1" || Dv == "10.4") && KodiTakes10(Cache.Kodi); } }
+        // Test build 4 refuses profile 10 (AV1). A copy changed to accept it is recognised by the code of that check
+        static string read10; static bool takes10;
+        public static bool KodiTakes10(string exe)
+        {
+            if (exe == read10) return takes10;
+            byte[] b = new byte[8];
+            try { using (FileStream s = File.OpenRead(exe)) { s.Position = 0x1137b50; s.Read(b, 0, 8); } } catch { }   // no Kodi chosen, or not reachable
+            takes10 = BitConverter.ToString(b) == "8D-41-F8-A9-FD-FF-FF-FF"; read10 = exe;
+            return takes10;
+        }
         // Kodi ignores a Dolby Vision that the file does not declare ("?"): in an MKV the app can declare it while the movie plays
         public bool DvAdded { get { return Dv.EndsWith(" ?") && KODI_DV.Contains(Dv.Replace(" ?", "")) && !IsDisc && (FullPath ?? "").EndsWith(".mkv", StringComparison.OrdinalIgnoreCase); } }
         public string DvMark { get { return !Os.Win || Dv == "" ? "" : DvOnWindows ? "\u2713 " : DvAdded ? "(\u2713) " : "\u2717 "; } }
@@ -419,8 +429,8 @@ namespace MovieQualityChecker
         public string HdrLabel { get { return Hdr == null ? "..." : Dv == "" ? Hdr : ("DV " + Dv).Trim() + (El == "" ? "" : " " + El) + (Hdr == "" ? "" : " + " + Hdr); } }
         // Worst to best. 8.1 and 8.6 are the same picture (HDR10 plus Dolby Vision data), so there the bitrate decides; the HDR10+ in the same file does not count, Dolby Vision plays instead
         int DvRank { get { string p = Dv.Replace(" ?", ""); return p == "7" ? El == "FEL" ? 6 : 5 : p == "8.1" || p == "8.6" ? 4 : p == "5" ? 3 : p == "8.4" ? 2 : p.StartsWith("10") ? 1 : 0; } }
-        // Where Dolby Vision does not work from Windows, the film is ranked by the format that is really seen
-        public int HdrRank { get { bool lost = DvMark.StartsWith("\u2717"); return Hdr == null ? -1 : Dv != "" && !lost ? 10 + DvRank : Array.IndexOf(new string[] { "", "SDR", "HLG", "HDR10", "HDR10+" }, lost ? Hdr.TrimEnd('+') : Hdr); } }
+        // Where Dolby Vision does not work from Windows, the film is ranked by the format that is really seen; profile 10 stays with Dolby Vision, a changed Kodi plays it
+        public int HdrRank { get { bool lost = DvMark.StartsWith("\u2717") && !Dv.StartsWith("10"); return Hdr == null ? -1 : Dv != "" && !lost ? 10 + DvRank : Array.IndexOf(new string[] { "", "SDR", "HLG", "HDR10", "HDR10+" }, lost ? Hdr.TrimEnd('+') : Hdr); } }
         public string HdrInfo
         {
             get
@@ -680,7 +690,7 @@ namespace MovieQualityChecker
                     Seen.Add(new Film { FullPath = p, Name = Path.GetFileName(p), Key = (string)e.Attribute("k"), Size = (long)e.Attribute("s"), IsDisc = disc, IsAudio = !disc && !Scanner.IsVideo(p) });
                 }
                 foreach (XElement f in r.Elements("f"))
-                    map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("d") == "?" ? null : (string)f.Attribute("h") /* "?": older versions could not tell the profile, read it again */, Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Gaps = (string)f.Attribute("gap"), Scenes = (string)f.Attribute("sc"), Tracks = f.Elements("t").Select(t => new Track {
+                    map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("d") == "?" || (string)f.Attribute("d") == "10" ? null : (string)f.Attribute("h") /* "?", "10": older versions could not tell the profile, read it again */, Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Gaps = (string)f.Attribute("gap"), Scenes = (string)f.Attribute("sc"), Tracks = f.Elements("t").Select(t => new Track {
                         Lang = Scanner.Norm((string)t.Attribute("l")), Codec = (string)t.Attribute("c"), Profile = (string)t.Attribute("p"), Title = (string)t.Attribute("n"),
                         Ch = (int)t.Attribute("ch"), Guessed = (bool)t.Attribute("g"), Extra = (bool)t.Attribute("x"), Kbps = (int?)t.Attribute("b") ?? 0, Measured = t.Attribute("m") != null, Set = t.Attribute("u") != null }).ToList() };
             }
@@ -954,7 +964,7 @@ namespace MovieQualityChecker
             Func<string, string> datum = k => s.Descendants("side_datum").Where(d => (string)d.Attribute("key") == k).Select(d => (string)d.Attribute("value"))
                 .Concat(s.Descendants("side_data").Select(d => (string)d.Attribute(k))).FirstOrDefault(v => v != null);
             string profile = datum("dv_profile");
-            if (profile != null) { dv = profile; compat = datum("dv_bl_signal_compatibility_id") ?? ""; if (dv == "8" && compat != "" && compat != "0") dv += "." + compat; }
+            if (profile != null) { dv = profile; compat = datum("dv_bl_signal_compatibility_id") ?? ""; if (dv == "8" && compat != "" && compat != "0" || dv == "10" && compat != "") dv += "." + compat; }
             string hdr = tr == "smpte2084" ? "HDR10" : tr == "arib-std-b67" ? "HLG" : dv != "" && compat == "0" ? "" : dv == "7" || compat == "1" || compat == "6" ? "HDR10" : compat == "4" ? "HLG" : "SDR";
             f.Hdr = hdr; f.Dv = dv;
             // HDR10+ (and Dolby Vision not declared by the file) shows only in the first frame
