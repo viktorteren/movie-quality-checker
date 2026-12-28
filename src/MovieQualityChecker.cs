@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.6.8.0")]
+[assembly: AssemblyVersion("0.6.9.0")]
 
 namespace MovieQualityChecker
 {
@@ -1535,6 +1535,7 @@ namespace MovieQualityChecker
             {
                 if (e.Control && e.KeyCode == Keys.A) { SelectAll(); e.SuppressKeyPress = true; }
                 else if (e.KeyCode == Keys.Enter) { OpenFilm(); e.Handled = true; }
+                else if (e.KeyCode == Keys.F2) { RenameSelected(); e.Handled = true; }
             };
 
             menu.Items.Add(L.T("Open the movie  (double click, or drag it into MPC-BE)", "Apri il film  (doppio clic, o trascinalo in MPC-BE)"), null, (s, e) => OpenFilm());
@@ -1542,6 +1543,8 @@ namespace MovieQualityChecker
             menu.Items.Add(L.T("Copy path(s)", "Copia percorso/i"), null, (s, e) => CopyText(Sel().Select(f => f.FullPath)));
             menu.Items.Add(L.T("Copy name(s)", "Copia nome/i"), null, (s, e) => CopyText(Sel().Select(f => f.Name)));
             menu.Items.Add(new ToolStripSeparator());
+            ToolStripItem rename = menu.Items.Add(L.T("Rename...  (F2)", "Rinomina...  (F2)"), null, (s, e) => RenameSelected());
+            menu.Opening += (s, e) => rename.Enabled = !Busy && !moving && lv.SelectedItems.Count == 1;
             menu.Items.Add(L.T("Move selected to...", "Sposta selezionati in..."), null, (s, e) => MoveSelected());
             ToolStripItem erase = menu.Items.Add(L.T("Delete...", "Elimina..."), null, (s, e) => DeleteSelected());
             menu.Opening += (s, e) => erase.Enabled = !Busy && !moving && lv.SelectedItems.Count > 0;
@@ -2713,6 +2716,45 @@ namespace MovieQualityChecker
             if (errors.Count > 0) MessageBox.Show(this, L.T("Not deleted:\n\n", "Non eliminati:\n\n") + string.Join("\n\n", errors.ToArray()), "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
+        void RenameSelected()
+        {
+            List<Film> s = Sel(); if (s.Count != 1 || Busy || moving) return;
+            Film f = s[0]; string name = f.IsDisc ? f.Name : Path.GetFileNameWithoutExtension(f.FullPath);
+            while ((name = AskName(f, name)) != null)
+            {
+                StopQuiet();   // the running check must not change the list meanwhile
+                List<string> errors; string[] before = films.Select(x => x.FullPath).ToArray(); bool again = false;
+                moving = true;
+                try { Mover.Rename(f, films, name, out errors); }
+                catch (Exception ex) { errors = new List<string> { ex.Message }; again = true; }
+                finally { moving = false; }
+                for (int i = 0; i < before.Length; i++) if (before[i] != films[i].FullPath) Cache.Moved(before[i], films[i].FullPath);
+                if (!again)
+                {
+                    Cache.Save(); FillRoots(); BuildDirs(); BuildTree(); FillList(); Remember();
+                    foreach (ListViewItem i in lv.Items) if (i.Tag == f) { i.Selected = i.Focused = true; i.EnsureVisible(); }
+                    lblStatus.Text = L.T("Renamed to ", "Rinominato in ") + f.Name;
+                }
+                if (errors.Count > 0) MessageBox.Show(this, L.T("Not renamed:\n\n", "Non rinominato:\n\n") + string.Join("\n\n", errors.ToArray()), "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (!again) return;
+            }
+        }
+        // New name without the extension, null = cancelled
+        string AskName(Film f, string name)
+        {
+            using (Form d = new Form { Text = L.T("Rename", "Rinomina"), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = new Font("Segoe UI", 9.5f) })
+            {
+                FlowLayoutPanel box = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Padding = new Padding(12) };
+                box.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(620, 0), Text = f.IsDisc ? L.T("New name of the folder:", "Nuovo nome della cartella:") : string.Format(L.T("New name ({0} stays). Subtitles and audio tracks with the same name are renamed too.", "Nuovo nome ({0} resta). Vengono rinominati anche i sottotitoli e le tracce audio con lo stesso nome."), Path.GetExtension(f.FullPath)) });
+                TextBox text = new TextBox { Width = 620, Text = name };
+                Button ok = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = L.T("Rename", "Rinomina"), DialogResult = DialogResult.OK }, no = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = L.T("Cancel", "Annulla"), DialogResult = DialogResult.Cancel };
+                FlowLayoutPanel buttons = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink }; buttons.Controls.Add(ok); buttons.Controls.Add(no);
+                box.Controls.Add(text); box.Controls.Add(buttons); d.Controls.Add(box); d.AcceptButton = ok; d.CancelButton = no;
+                d.Shown += (s, e) => { text.Focus(); text.SelectAll(); };
+                return d.ShowDialog(this) == DialogResult.OK ? text.Text : null;
+            }
+        }
+
         void MoveSelected()
         {
             List<Film> s = Sel(); if (s.Count == 0 || Busy) return;
@@ -2791,6 +2833,33 @@ namespace MovieQualityChecker
         {
             FileOp op = new FileOp { Func = 3, From = string.Join("\0", paths.ToArray()) + "\0\0", Flags = 0x40 | 0x10 | 0x4000 };   // delete; allow undo, no confirmation, warn before deleting for good
             SHFileOperation(ref op);
+        }
+
+        // Renames the movie, extension kept, and the files that go with it. On a clash nothing is touched
+        public static void Rename(Film f, List<Film> all, string name, out List<string> errors)
+        {
+            errors = new List<string>(); name = (name ?? "").Trim();
+            if (name == "" || name.EndsWith(".") || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new IOException(L.T("This name is not valid: it cannot be empty, end with a dot or contain \\ / : * ? \" < > |", "Questo nome non \u00e8 valido: non pu\u00f2 essere vuoto, finire con un punto o contenere \\ / : * ? \" < > |"));
+            if (f.Dir == "") throw new IOException(L.T("the disc is the whole drive", "il disco \u00e8 l'intera unit\u00e0"));
+            string from = f.FullPath, stem = f.IsDisc ? "" : Path.GetFileNameWithoutExtension(from), to = Path.Combine(f.Dir, name + (f.IsDisc ? "" : Path.GetExtension(from)));
+            if (to == from) return;
+            List<KeyValuePair<string, string>> side = Side(f, new List<Film> { f }).Select(x => new KeyValuePair<string, string>(x, Path.Combine(f.Dir, name + Path.GetFileName(x).Substring(stem.Length)))).ToList();
+            foreach (KeyValuePair<string, string> x in side.Concat(new[] { new KeyValuePair<string, string>(from, to) }))
+                if (!(Os.Win && x.Key.Equals(x.Value, StringComparison.OrdinalIgnoreCase)) && (File.Exists(x.Value) || Directory.Exists(x.Value))) throw new IOException(L.T("This name already exists in the folder: ", "Nella cartella esiste gi\u00e0 questo nome: ") + Path.GetFileName(x.Value));
+            if (f.IsDisc) Directory.Move(from, to); else File.Move(from, to);
+            Named(f, to);
+            if (f.IsDisc) foreach (Film a in all.Where(a => a != f && Cache.Under(a.FullPath, from))) { a.FullPath = to + a.FullPath.Substring(from.Length); a.Probe = null; }
+            foreach (KeyValuePair<string, string> x in side)
+                try { File.Move(x.Key, x.Value); foreach (Film a in all.Where(a => a.FullPath.Equals(x.Key, StringComparison.OrdinalIgnoreCase))) Named(a, x.Value); }
+                catch (Exception ex) { errors.Add(Path.GetFileName(x.Key) + ": " + ex.Message); }
+        }
+        // The data already read follow the new name; for audio the name can tell the language, so it is read again unless the user chose it
+        static void Named(Film f, string to)
+        {
+            f.FullPath = to; f.Name = Path.GetFileName(to); f.Probe = null;
+            if (f.IsDisc || f.Key == null) return;   // the key of a disc is its main file
+            Film known = Cache.Get(f.Key); f.Key = f.Name + f.Key.Substring(f.Key.IndexOf('|'));
+            if (known != null && (!f.IsAudio || known.Tracks.Any(t => t.Set))) Cache.Put(f.Key, known);
         }
 
         // Never overwrites: if the destination already has that name, the movie stays where it is

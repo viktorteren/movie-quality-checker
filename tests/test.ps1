@@ -211,6 +211,25 @@ function Test-Drive {
     } finally { if (Test-Path "$R\") { subst $R /D } }
 }
 
+# Rename, on fake files: the files with the movie's name follow, nothing is overwritten, the data read stay
+function Test-Rename {
+    $M = [MovieQualityChecker.Mover]; $d = "$Dir\rename"; New-Item -ItemType Directory "$d\Disc\BDMV\STREAM" | Out-Null
+    'Film.mkv', 'Film.ita.srt', 'Film.rus.mka', 'Film.Extended.mkv', 'Film.Extended.ita.srt', 'Taken.mkv', 'Clash.ita.srt', 'Disc\BDMV\STREAM\00001.m2ts' | ForEach-Object { [IO.File]::WriteAllText("$d\$_", $_) }
+    $new = { param($n, $disc) $f = New-Object MovieQualityChecker.Film; $f.FullPath = "$d\$n"; $f.Name = $n; $f.IsDisc = $disc; $f.IsAudio = $n -like '*.mka'; $f.Tracks = New-Object 'Collections.Generic.List[MovieQualityChecker.Track]'; $f.Key = "$n|7|1"; $f }
+    $film = & $new 'Film.mkv'; $film.Hdr = 'HDR10'; $film.Video = 1234; $Ca::Put($film.Key, $film); $sound = & $new 'Film.rus.mka'; $disc = & $new 'Disc' $true
+    $all = New-Object 'Collections.Generic.List[MovieQualityChecker.Film]'; $film, $sound, $disc | ForEach-Object { $all.Add($_) }
+    $go = { param($f, $n) $err = $null; try { $M::Rename($f, $all, $n, [ref]$err); "ok$($err.Count)" } catch { 'refused' } }
+    $files = { (Get-ChildItem $d | Sort-Object Name | ForEach-Object Name) -join ' ' }; $was = & $files
+    $no = '', '  ', 'a/b', 'a:b', 'end.', 'Taken', 'Clash' | ForEach-Object { & $go $film $_ }
+    Check (($no | Sort-Object -Unique) -eq 'refused' -and (& $files) -ceq $was -and $film.Name -eq 'Film.mkv') 'rename: invalid or existing names are refused, nothing is touched'
+    $open = [IO.File]::OpenRead("$d\Film.mkv"); try { $busy = & $go $film 'Other' } finally { $open.Close() }
+    Check ($busy -eq 'refused' -and (& $files) -ceq $was) 'rename: a movie in use keeps its name, and so do its subtitles'
+    $done = & $go $film ' New (2024) '
+    Check ($done -eq 'ok0' -and (& $files) -ceq 'Clash.ita.srt Disc Film.Extended.ita.srt Film.Extended.mkv New (2024).ita.srt New (2024).mkv New (2024).rus.mka Taken.mkv') 'rename: subtitles and audio track follow, not the ones of another movie'
+    Check ($film.FullPath -eq "$d\New (2024).mkv" -and $film.Key -eq 'New (2024).mkv|7|1' -and $Ca::Get($film.Key).Video -eq 1234 -and $sound.Name -eq 'New (2024).rus.mka') 'rename: the list and the data already read follow the new name'
+    Check ((& $go $film 'NEW (2024)') -eq 'ok0' -and (& $files) -clike '*NEW (2024).ita.srt NEW (2024).mkv*') 'rename: only upper and lower case'
+    Check ((& $go $disc 'Disc 2.0') -eq 'ok0' -and (Test-Path "$d\Disc 2.0\BDMV\STREAM\00001.m2ts") -and $disc.Name -eq 'Disc 2.0' -and $disc.Key -eq 'Disc|7|1') 'rename: a Blu-ray folder'
+}
 # Delete for good, on fake files in the temporary folder: only what was listed goes
 function Test-Delete {
     $M = [MovieQualityChecker.Mover]; $d = "$Dir\delete"; New-Item -ItemType Directory "$d\Disc\BDMV\STREAM", "$d\Mixed\BDMV\STREAM", "$d\Mixed\Other" | Out-Null
@@ -434,7 +453,7 @@ function Test-Scenes {
 }
 
 try {
-    if ($Part -eq 1) { Test-Pure; Test-Delete; Test-Drive } elseif ($Part -eq 2) { Test-Watch } else { Test-Scenes; Test-Gaps }   # scenes first: it expects an index without any result
+    if ($Part -eq 1) { Test-Pure; Test-Delete; Test-Rename; Test-Drive } elseif ($Part -eq 2) { Test-Watch } else { Test-Scenes; Test-Gaps }   # scenes first: it expects an index without any result
 } finally {
     Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
 }
