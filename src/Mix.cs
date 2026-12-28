@@ -19,7 +19,6 @@ namespace MovieQualityChecker
     public static class Mix
     {
         public static bool IsFront(double y, double z) { return y > 0.85 && z < 0.15; }   // on the screen: voices and music, taken from the dubbed track
-        public static bool IsHigh(double z) { return z > 0.3; }   // above the listener: rain, planes, music, hardly ever a voice
 
         // Original Atmos track to take the objects from, null if there is none that can be decoded
         public static Track Objects(IEnumerable<Track> tracks) { return tracks.Where(t => t.Atmos && t.Codec == "truehd" && !t.Extra).OrderByDescending(t => t.Lang == "eng").FirstOrDefault(); }
@@ -51,7 +50,14 @@ namespace MovieQualityChecker
             sharp = sum[(best + n) % n] / (Math.Sqrt(sum.Sum(x => x * x) / n) + 1e-12);
             return best;
         }
-        static void Fft(double[] re, double[] im)
+        // Which part of the sound of an object at x, y ends up in each channel of a plain surround track (FL FR FC LFE BL BR SL SR); rear, side: which pairs the track has
+        public static void Fold(double x, double y, bool rear, bool side, double[] to)
+        {
+            double front = Math.Max(0, Math.Min(1, y)), back = 1 - front, behind = !rear ? 0 : !side ? 1 : Math.Max(0, Math.Min(1, -y)), right = Math.Max(0, Math.Min(1, (1 + x) / 2));
+            to[0] = Math.Sqrt(front * Math.Max(0, Math.Min(1, -x))); to[1] = Math.Sqrt(front * Math.Max(0, Math.Min(1, x))); to[2] = to[3] = 0;   // the centre is never touched: it has the voices
+            to[4] = Math.Sqrt(back * behind * (1 - right)); to[5] = Math.Sqrt(back * behind * right); to[6] = Math.Sqrt(back * (1 - behind) * (1 - right)); to[7] = Math.Sqrt(back * (1 - behind) * right);
+        }
+        public static void Fft(double[] re, double[] im)
         {
             int n = re.Length;
             for (int i = 1, j = 0; i < n; i++)
@@ -79,13 +85,14 @@ namespace MovieQualityChecker
         public readonly double Start;
         public readonly float[][] Dub = new float[BED + 2][];   // FL FR FC LFE BL BR SL SR, then front left and right of the original track
         public readonly float[][] Obj = new float[SLOTS][];
+        public readonly float[][] Moved = new float[BED + SLOTS][];   // for the mix: what is taken away from each dubbed channel (negative), and the same sound at each object
         public readonly float[] Pos = new float[BLOCKS * SLOTS * 3], Gain = new float[BLOCKS];
         public volatile int Lfe = -1, Used;   // slot of the low frequency effects; slots in use
         public volatile string Error;
         public volatile bool Ended;
         public double DelayMs, Sharp;   // measured delay of the dubbed track after the original
         public int Decoded, Silent;   // parts of the original track: decoded, left without objects
-        long dubEnd, objEnd, play;
+        long dubEnd, objEnd, movedEnd = -HOP, play;
         volatile bool stop, dubDone;
         readonly string ffmpeg, truehdd, file, dir; readonly int dub, original; readonly bool drc;
         readonly List<Process> children = new List<Process>();
@@ -98,6 +105,7 @@ namespace MovieQualityChecker
             drc = dub.Codec == "ac3" || dub.Codec == "eac3";
             for (int i = 0; i < Dub.Length; i++) Dub[i] = new float[RING];
             for (int i = 0; i < SLOTS; i++) Obj[i] = new float[RING];
+            for (int i = 0; i < Moved.Length; i++) Moved[i] = new float[RING];
             dir = Path.Combine(Path.GetTempPath(), Speakers.PREFIX + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
             foreach (ThreadStart t in new ThreadStart[] { ReadDub, ReadObjects }) { ThreadStart run = t; new Thread(() => { try { run(); } catch (Exception e) { if (!stop) Error = e.Message; } }) { IsBackground = true }.Start(); }
         }
@@ -108,7 +116,7 @@ namespace MovieQualityChecker
             new Thread(() => { for (int i = 0; i < 20 && Directory.Exists(dir); i++) { try { Directory.Delete(dir, true); } catch { } Thread.Sleep(100); } }).Start();   // not in the background: the app waits for it when it closes
         }
 
-        public long End { get { return Math.Min(Interlocked.Read(ref dubEnd), Interlocked.Read(ref objEnd)); } }
+        public long End { get { return Interlocked.Read(ref movedEnd); } }
         public long Play { get { return Interlocked.Read(ref play); } set { Interlocked.Exchange(ref play, value); } }
         public bool Ready(long at, int n) { return at >= 0 && at + n <= End; }
         // Still in the buffer: a small jump needs no new decoding
@@ -186,7 +194,7 @@ namespace MovieQualityChecker
             {
                 if (!Room(i + BLOCK)) return;
                 int n = (int)Math.Min(BLOCK, end - i); foreach (float[] o in Obj) for (int k = 0; k < n; k++) o[(i + k) % RING] = 0;
-                Block(i); Interlocked.Exchange(ref objEnd, i + n);
+                Block(i); Interlocked.Exchange(ref objEnd, i + n); Move();
             }
         }
         void Block(long at) { int b = (int)(at / BLOCK % BLOCKS); Array.Copy(last, 0, Pos, b * SLOTS * 3, last.Length); Gain[b] = gain; }
@@ -289,9 +297,53 @@ namespace MovieQualityChecker
                     if (eOrig > 0) gain = (float)Math.Max(0.25, Math.Min(1.4, Math.Sqrt(eDub / eOrig)));
                     foreach (float[] f in Obj) for (int j = Math.Max(0, skip - i); j < len; j++) f[(t + j) % RING] = 0;
                     if (sound != null) for (int k = 0; k < ids.Length; k++) if (to[k] >= 0) { float[] f = Obj[to[k]]; for (int j = Math.Max(0, skip - i); j < len; j++) f[(t + j) % RING] = sound[(i + j) * ch + k]; }
-                    Block(t); Interlocked.Exchange(ref objEnd, t + len);
+                    Block(t); Interlocked.Exchange(ref objEnd, t + len); Move();
                 }
                 i += len;
+            }
+        }
+        // The mix has only the sound of the dubbed track, so nobody speaks another language. For each frequency, the original only says how much of
+        // it comes from which object: that part of the dubbed channels is moved there. Everything added up is still the dubbed track.
+        const int WIN = 2048, HOP = WIN / 2;
+        readonly double[][] re = Enumerable.Range(0, BED + SLOTS).Select(i => new double[WIN]).ToArray(), im = Enumerable.Range(0, BED + SLOTS).Select(i => new double[WIN]).ToArray();
+        readonly double[][] power = Enumerable.Range(0, SLOTS).Select(i => new double[HOP + 1]).ToArray(), fold = Enumerable.Range(0, SLOTS).Select(i => new double[BED]).ToArray();
+        readonly double[] window = Enumerable.Range(0, WIN).Select(i => Math.Sin(Math.PI * (i + 0.5) / WIN)).ToArray(); bool rear, side;
+        void Move()
+        {
+            for (long h; (h = Interlocked.Read(ref movedEnd)) + WIN <= Math.Min(Interlocked.Read(ref dubEnd), Interlocked.Read(ref objEnd)); Interlocked.Exchange(ref movedEnd, h + HOP))
+            {
+                int used = Used, place = (int)((h + HOP) / BLOCK % BLOCKS) * SLOTS * 3; bool[] apart = new bool[SLOTS];
+                for (int c = 0; c < BED + used; c++)
+                {
+                    float[] x = c < BED ? Dub[c] : Obj[c - BED]; double e = 0; Array.Clear(im[c], 0, WIN);
+                    for (int i = 0; i < WIN; i++) { long k = h + i; double v = k < 0 ? 0 : x[k % RING] * window[i]; re[c][i] = v; e += v * v; }
+                    if (c == 4 || c == 5) rear |= e > 1e-4; if (c == 6 || c == 7) side |= e > 1e-4;
+                    if (c != 2 && c != 3 && c - BED != Lfe) Mix.Fft(re[c], im[c]);
+                }
+                for (int s = 0; s < used; s++)
+                {
+                    if (s == Lfe) continue; double x = Pos[place + s * 3], y = Pos[place + s * 3 + 1];
+                    Mix.Fold(x, y, rear, side, fold[s]); apart[s] = !Mix.IsFront(y, Pos[place + s * 3 + 2]); double[] r = re[BED + s], m = im[BED + s];
+                    for (int f = 0; f <= HOP; f++) power[s][f] = 0.6 * power[s][f] + 0.4 * (r[f] * r[f] + m[f] * m[f]);
+                    Array.Clear(r, 0, WIN); Array.Clear(m, 0, WIN);
+                }
+                for (int c = 0; c < BED; c++)
+                {
+                    if (c == 2 || c == 3) continue; double[] r = re[c], m = im[c];
+                    for (int f = 0; f <= HOP; f++)
+                    {
+                        double all = 1e-4, gone = 0, a = r[f], b = m[f];
+                        for (int s = 0; s < used; s++) if (s != Lfe) all += fold[s][c] * Math.Sqrt(power[s][f]);
+                        for (int s = 0; s < used; s++) if (s != Lfe && apart[s] && fold[s][c] > 0) { double part = fold[s][c] * Math.Sqrt(power[s][f]) / all; gone += part; re[BED + s][f] += part * a; im[BED + s][f] += part * b; }
+                        r[f] = -gone * a; m[f] = -gone * b;
+                    }
+                }
+                for (int c = 0; c < BED + SLOTS; c++)
+                {
+                    bool any = c < BED ? c != 2 && c != 3 : c - BED < used && c - BED != Lfe; double[] r = re[c], m = im[c]; float[] to = Moved[c];
+                    if (any) { for (int f = 1; f < HOP; f++) { r[WIN - f] = r[f]; m[WIN - f] = -m[f]; } for (int f = 0; f < WIN; f++) m[f] = -m[f]; Mix.Fft(r, m); }   // conjugate: a forward transform gives the inverse
+                    for (int i = h < 0 ? HOP : 0; i < WIN; i++) { float v = any ? (float)(r[i] / WIN * window[i]) : 0; int k = (int)((h + i) % RING); if (i < HOP) to[k] += v; else to[k] = v; }
+                }
             }
         }
         void Energy(long t, double keep)
@@ -301,17 +353,18 @@ namespace MovieQualityChecker
             eDub = eDub * keep + a * a + b * b; eOrig = eOrig * keep + c * c + d * d;
         }
 
-        // Volume of a channel (0-7 dubbed bed, 8 and up objects) in a mode: 0 dubbed track, 1 mix, 2 original Atmos, 3 wide mix.
-        // 1 = the whole dubbed track plus what the original has above; 3 = everything around from the original, with the people around speaking its language
+        // Volume of a channel in a mode: 0 dubbed track, 1 mix, 2 original Atmos, 3 wide mix (everything around from the original, with the people around speaking its language).
+        // Channels: 0-7 dubbed bed, then the objects, then the same again for what the mix moves from the bed to the objects
         public float Level(int mode, int c, int block)
         {
+            if (c >= BED + SLOTS) return mode == 1 ? 1 : 0;
             if (c < BED) return mode < 2 || mode == 3 && c < 4 ? 1 : 0;
-            int s = c - BED; if (mode == 0 || s >= Used) return 0;
+            int s = c - BED; if (mode < 2 || s >= Used) return 0;
             if (s == Lfe) return mode == 2 ? Gain[block] : 0;
             int p = (block * SLOTS + s) * 3;
-            return mode == 2 || (mode == 1 ? Mix.IsHigh(Pos[p + 2]) : !Mix.IsFront(Pos[p + 1], Pos[p + 2])) ? Gain[block] : 0;
+            return mode == 2 || !Mix.IsFront(Pos[p + 1], Pos[p + 2]) ? Gain[block] : 0;
         }
-        public float[] Channel(int c) { return c < BED ? Dub[c] : Obj[c - BED]; }
+        public float[] Channel(int c) { return c < BED ? Dub[c] : c < BED + SLOTS ? Obj[c - BED] : Moved[c - BED - SLOTS]; }
     }
 
     // Sends the sound to Windows as spatial audio: a fixed bed plus objects with a position (Dolby Atmos for home theater must be on)
@@ -342,7 +395,7 @@ namespace MovieQualityChecker
 
         public volatile int Mode; public volatile bool Paused = true, Starving; public volatile string Error; public float Volume = 1;
         volatile MixSource source; volatile bool stop; long stamp; int adjust; readonly Thread thread;
-        readonly float[] level = new float[MixSource.BED + MixSource.SLOTS];
+        readonly float[] level = new float[2 * (MixSource.BED + MixSource.SLOTS)];
 
         public MixOutput() { thread = new Thread(Run) { IsBackground = true, Priority = ThreadPriority.Highest }; thread.Start(); }
         public void Dispose() { stop = true; thread.Join(2000); }
@@ -414,7 +467,7 @@ namespace MovieQualityChecker
                             Ok(stream.ActivateSpatialAudioObject(slot < 0 ? BED[c] : 1, out x), lost); if (slot < 0) fixedOut[c] = x; else moving[slot] = x;
                         }
                         IntPtr p; uint bytes; Ok(x.GetBuffer(out p, out bytes), lost); Array.Clear(buf, 0, n);
-                        if (on) { Add(s, c, at, n, take, run, block, buf); if (c == 3 && s.Lfe >= 0) Add(s, BED.Length + s.Lfe, at, n, take, run, block, buf); }
+                        if (on) { Add(s, c, at, n, take, run, block, buf); Add(s, BED.Length + MixSource.SLOTS + c, at, n, take, run, block, buf); if (c == 3 && s.Lfe >= 0) Add(s, BED.Length + s.Lfe, at, n, take, run, block, buf); }
                         if (slot >= 0 && s != null) { int q = (block * MixSource.SLOTS + slot) * 3; x.SetPosition(s.Pos[q], s.Pos[q + 2], -s.Pos[q + 1]); }   // Atmos: y to the screen, z up. Windows: y up, -z to the screen
                         Marshal.Copy(buf, 0, p, n);
                     }
@@ -468,7 +521,7 @@ namespace MovieQualityChecker
             Text = "MIX Atmos: " + title; Font = new Font("Segoe UI", 10f); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen; ClientSize = new Size(760, 298);
             names = new string[] {
                 string.Format(L.T("{0}, original track", "{0}, traccia originale"), dubName) + ":  " + dub.Label,
-                string.Format(L.T("MIX, not an original track: {0}, plus the sounds above from the {1} Atmos", "MIX, non \u00e8 una traccia originale: {0}, pi\u00f9 i suoni in alto dell'Atmos {1}"), L.It ? dubName.ToLower() : dubName, L.It ? originalName.ToLower() : originalName),
+                string.Format(L.T("MIX, not an original track: only {0}, with every sound placed where the {1} Atmos has it", "MIX, non \u00e8 una traccia originale: solo {0}, con i suoni messi dove li ha l'Atmos {1}"), L.It ? dubName.ToLower() : dubName, L.It ? originalName.ToLower() : originalName),
                 string.Format(L.T("{0}, original Atmos", "{0}, Atmos originale"), originalName) + ":  " + original.Label,
                 string.Format(L.T("Wide MIX: everything around from the Atmos. People around may speak {0}", "MIX ampio: tutto intorno dall'Atmos. Le persone intorno possono parlare in {0}"), L.It ? originalName.ToLower() : originalName) };
             FlowLayoutPanel p = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(12, 10, 0, 0) };

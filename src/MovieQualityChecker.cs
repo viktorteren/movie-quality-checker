@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.1.0")]
+[assembly: AssemblyVersion("0.7.2.0")]
 
 namespace MovieQualityChecker
 {
@@ -2640,7 +2640,7 @@ namespace MovieQualityChecker
             if (to.Count > 0 && Mix.Dubs(f.Tracks).Count > 0) to.Add(new ToolStripSeparator());
             foreach (Track t in sorted(Mix.Dubs(f.Tracks)))
             {
-                string lang = t.Lang, mix = string.Format(L.T("Atmos MIX: {0} voices + {1} Atmos objects", "MIX Atmos: voci in {0} + oggetti Atmos in {1}"), spoken(lang), spoken(Mix.Objects(f.Tracks).Lang)); bool free = !Busy && probe != null && mixing == null;
+                string lang = t.Lang, mix = string.Format(L.T("Atmos MIX: {0} sound, placed like the {1} Atmos", "MIX Atmos: audio in {0}, disposto come l'Atmos in {1}"), spoken(lang), spoken(Mix.Objects(f.Tracks).Lang)); bool free = !Busy && probe != null && mixing == null;
                 if ((f.DvOnWindows || f.DvAdded) && !f.IsDisc && f.FullPath.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase)) to.Add("Dolby Vision + " + mix + L.T("  (experimental)", "  (sperimentale)"), null, (s, e) => OpenMix(f, lang, 0, true)).Enabled = free;
                 to.Add(mix + (f.Dv != "" ? L.T("  (no Dolby Vision)", "  (senza Dolby Vision)") : ""), null, (s, e) => OpenMix(f, lang, 0, false)).Enabled = free;
             }
