@@ -55,9 +55,9 @@ if ($reopened) {
     Test-It 'while closed: renamed, moved, folder gone' {} $closed
     Check ($Ca::Roots -contains "$R\C\lone renamed.mkv" -and $Sc::Fresh -eq 0) "single file renamed while closed: stays in the index, read $($Sc::Fresh)"
     $lv = Get-F 'lv'
-    Check ((($lv.Columns | ForEach-Object { $_.Name }) -join ' ') -eq 'film hdr tipo video ita eng fra altre durata dim cartella') 'same columns after reopening'
+    Check ((($lv.Columns | ForEach-Object { $_.Name }) -join ' ') -eq 'film hdr tipo video ita eng fra altre tracce durata dim cartella') 'same columns after reopening'
     Call 'ResetColumns' @()
-    Check ((($lv.Columns | ForEach-Object { $_.Name }) -join ' ') -eq 'film tipo hdr video ita eng rus altre durata dim cartella') 'reset columns'
+    Check ((($lv.Columns | ForEach-Object { $_.Name }) -join ' ') -eq 'film tipo hdr video ita eng rus altre tracce durata dim cartella') 'reset columns'
     function Get-Tip($col) {
         $b = $lv.Items[0].SubItems[$lv.Columns[$col].Index].Bounds
         $ev = New-Object Windows.Forms.MouseEventArgs([Windows.Forms.MouseButtons]::None, 0, ($b.X + 3), ($b.Y + 3), 0)
@@ -149,7 +149,7 @@ function Test-Pure {
     Check ($Kl::Pick((& $kodi ''), $two, $two[1]) -eq 1 -and $Kl::Pick((& $kodi '{"channels":6,"codec":"ac3","index":1,"language":"en","name":"core"},'), $two, $two[1]) -eq 2 -and $Kl::Pick('', $two, $two[1]) -eq -1) 'Kodi: number of the chosen audio track, also when Kodi lists more tracks'
     $load = $Ca.GetMethod('LoadColumns', [Reflection.BindingFlags]'Static,NonPublic'); $cols = { param($v, $names) $e = [Xml.Linq.XElement]::Parse("<cache $v>" + (-join ($names -split ' ' | ForEach-Object { "<col n=`"$_`" w=`"90`"/>" })) + '</cache>'); [void]$load.Invoke($null, @($e.PSObject.BaseObject)); ($Ca::Columns | ForEach-Object { $_.Key }) -join ' ' }
     $old = 'film tipo ita eng altre video hdr dim cartella'; $mine = 'film ita hdr tipo altre video dim cartella'; $before = $Ca::Columns
-    Check ((& $cols '' $old) -eq 'film tipo hdr video ita eng altre durata dim cartella' -and (& $cols 'hdr="1"' 'film tipo hdr ita eng altre video dim cartella') -eq 'film tipo hdr video ita eng altre durata dim cartella' -and (& $cols 'hdr="3"' $old) -eq $old -and (& $cols 'hdr="2"' $old) -eq 'film tipo ita eng altre video hdr durata dim cartella' -and (& $cols '' $mine) -eq 'film ita hdr tipo altre video durata dim cartella') 'HDR and video columns moved once, duration added once, never when the user chose the order'
+    Check ((& $cols '' $old) -eq 'film tipo hdr video ita eng altre tracce durata dim cartella' -and (& $cols 'hdr="1"' 'film tipo hdr ita eng altre video dim cartella') -eq 'film tipo hdr video ita eng altre tracce durata dim cartella' -and (& $cols 'hdr="4"' $old) -eq $old -and (& $cols 'hdr="3"' $old) -eq 'film tipo ita eng altre tracce video hdr dim cartella' -and (& $cols 'hdr="2"' $old) -eq 'film tipo ita eng altre tracce video hdr durata dim cartella' -and (& $cols '' $mine) -eq 'film ita hdr tipo altre tracce video durata dim cartella') 'HDR and video columns moved once, duration and number of tracks added once, never when the user chose the order'
     $Ca::Columns = $before
     $quiet = [BitConverter]::ToString([byte[]]$De::Silent($was)); $sound = [BitConverter]::ToString($was)
     Check ($quiet -eq $sound.Replace('83-81-02', '83-81-20') -and $quiet -ne $sound -and $null -eq $De::Silent((New-Object byte[] 50))) 'MIX with Kodi: only the audio tracks are hidden'
@@ -312,7 +312,7 @@ function Test-Watch {
     Check ($lv.Columns.ContainsKey('fra') -and $lv.Columns['fra'].Text -eq 'French' -and (Get-Cell 'fra') -like 'DD*') 'French column added (code fre), English name'
     $lv.Columns['hdr'].DisplayIndex = 1; Call 'SaveOrder' @()
     $layout = ($Ca::Columns | ForEach-Object { $_.Key }) -join ' '
-    Check ($layout -eq 'film hdr tipo video ita eng fra altre durata dim cartella') "columns reordered: $layout"
+    Check ($layout -eq 'film hdr tipo video ita eng fra altre tracce durata dim cartella') "columns reordered: $layout"
     # language missing in the file: chosen from the context menu, kept when the file is read again and renamed
     $item = New-Object Windows.Forms.ToolStripMenuItem
     function Open-Menu($like) { foreach ($i in $lv.Items) { $i.Selected = $i.Tag.Name -like $like }; Call 'FillLanguageMenu' @($item.PSObject.BaseObject) }
@@ -347,7 +347,7 @@ function Test-Watch {
     [Threading.SynchronizationContext]::SetSynchronizationContext((New-Object Windows.Forms.WindowsFormsSynchronizationContext)); [void](Get-Offer 'lone.mkv', 'queue.mkv'); $trim.PerformClick(); $el = Step-Win { $script:end } 40; $pick.Dispose()
     $sounds = { param($n) @(& $pr -v error -select_streams a -show_entries stream=index -of csv=p=0 "$R\C\$n").Count }; $first = if ($script:end -match '(lone|queue)\.mkv\s+Replaced') { $Matches[1] }; $second = 'lone', 'queue' | Where-Object { $_ -ne $first }
     Check ($el -ge 0 -and ($script:asked -join '|') -eq 'Remove audio tracks  (1/2)|Remove audio tracks  (2/2)' -and $first -and (& $sounds "$first.mkv") -eq 1 -and (& $sounds "$second.mkv") -eq 2 -and (& $sounds "$second (fewer tracks).mkv") -eq 1 -and @(Get-ChildItem "$R\C" -Filter '*.part').Count -eq 0) "tracks: queue of two movies, one replaced and one kept (${el}s): $($script:end -replace '\s+', ' ')"
-    $durations = Get-F 'lv' | ForEach-Object { $l = $_; $l.Items | ForEach-Object { $_.Tag.Name + '=' + $_.SubItems[$l.Columns['durata'].Index].Text } }; Check ($durations -contains 'queue.mkv=0:00:10') "duration column: $($durations -join ' ')"
+    $durations = Get-F 'lv' | ForEach-Object { $l = $_; $l.Items | ForEach-Object { $_.Tag.Name + '=' + $_.SubItems[$l.Columns['durata'].Index].Text + '/' + $_.SubItems[$l.Columns['tracce'].Index].Text } }; Check ($durations -contains 'queue.mkv=0:00:10/2' -and $durations -contains 'lone.mkv=0:00:10/1') "duration and number of tracks, one less after the removal: $($durations -join ' ')"
     $Ca::Remove("$R\C\queue.mkv"); Remove-Item "$R\C\queue*.mkv"
     # the option for a system without Atmos, from the menu: twice, so the rest runs with the default
     $states = foreach ($n in 1, 2) { $options = $w.MainMenuStrip.Items[0]; [void][Windows.Forms.ToolStripDropDownItem].GetMethod('OnDropDownShow', $fl).Invoke($options, @([EventArgs]::Empty)); $had = @($options.DropDownItems | Where-Object { $_.Text -like 'My system plays*' }); "$($had[0].Checked) $($options.DropDownItems[1].Enabled)"; $had[0].PerformClick(); $Ca::Has3D }

@@ -27,7 +27,7 @@ The executable is not signed, so Windows may show a warning the first time. If y
 - **Remove audio tracks:** right-click an MKV movie, choose the languages to keep and see how much space you save. The app makes a new file without re-encoding anything, checks it, and replaces the original only if you ask for it. Select several movies, or add more while one is being copied: they wait in a queue and are done one after the other. The window shows about how much time is left.
 - **Merge two versions:** select two MKV files of the same movie to get a third one with the best video and the audio tracks of both. The sound is compared in nine points and moved if one version starts later; if the cut or the speed is different, the app refuses, because it would go out of sync.
 - **Self-updating index:** a moved or renamed video is recognised by size and date, without reading it again.
-- **Your columns:** right-click, then "Columns", to remove them or add one for each language found; drag the headers to reorder them. Sort by duration to spot two copies of the same movie.
+- **Your columns:** right-click, then "Columns", to remove them or add one for each language found; drag the headers to reorder them. Sort by duration to spot two copies of the same movie, or by number of audio tracks to find the ones worth cleaning up.
 - **Search:** at the bottom, by name, with several words in any order (Ctrl+F).
 - **Excluded folders:** right-click a subfolder to leave it out of the index, or to bring it back.
 - **Playback:** double-click, or drag into MPC-BE; without MPC-BE the default player opens. On Windows the app tells you when that player may not pass Atmos or DTS:X on to your soundbar or receiver.

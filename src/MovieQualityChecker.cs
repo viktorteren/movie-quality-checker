@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.5.0")]
+[assembly: AssemblyVersion("0.7.6.0")]
 
 namespace MovieQualityChecker
 {
@@ -589,10 +589,10 @@ namespace MovieQualityChecker
         public static string[] Excluded = new string[0];
         public static bool Hidden(string p) { return Excluded.Any(x => Under(p, x)); }
         // List columns: id (three letter code for languages) and width, in order. Always replaced as a whole
-        public static readonly KeyValuePair<string, int>[] DefaultColumns = "film:245 tipo:72 hdr:140 video:100 ita:208 eng:208 rus:208 altre:100 durata:72 dim:82 cartella:200".Split(' ')
+        public static readonly KeyValuePair<string, int>[] DefaultColumns = "film:245 tipo:72 hdr:140 video:100 ita:208 eng:208 rus:208 altre:100 tracce:95 durata:72 dim:82 cartella:200".Split(' ')
             .Select(c => new KeyValuePair<string, int>(c.Split(':')[0], int.Parse(c.Split(':')[1]))).ToArray();
         public static KeyValuePair<string, int>[] Columns = DefaultColumns;
-        public static readonly string[] BASE = { "film", "tipo", "altre", "video", "hdr", "durata", "dim", "cartella", "prova" };
+        public static readonly string[] BASE = { "film", "tipo", "altre", "video", "hdr", "tracce", "durata", "dim", "cartella", "prova" };
         public static bool IsLang(string id) { return !BASE.Contains(id) && Regex.IsMatch(id, "^[a-z]{3}$"); }
         static void LoadColumns(XElement root)
         {
@@ -607,11 +607,12 @@ namespace MovieQualityChecker
             if (c.Count == 0) return;
             if (c.All(x => x.Key != "film")) c.Insert(0, DefaultColumns[0]);
             // Up to 0.6.7 the HDR and video columns came after the languages: moved once, unless the user has chosen another order. hdr="1": only HDR was moved
-            string moved = (string)root.Attribute("hdr"); if (moved != "2" && moved != "3" && string.Join(" ", c.Select(x => x.Key).Where(x => !IsLang(x) && x != "prova").ToArray()) == (moved == null ? "film tipo altre video hdr dim cartella" : "film tipo hdr altre video dim cartella"))
+            int moved = (int?)root.Attribute("hdr") ?? 0; if (moved < 2 && string.Join(" ", c.Select(x => x.Key).Where(x => !IsLang(x) && x != "prova").ToArray()) == (moved == 0 ? "film tipo altre video hdr dim cartella" : "film tipo hdr altre video dim cartella"))
             {
                 foreach (string id in new string[] { "video", "hdr" }) { KeyValuePair<string, int> col = c.First(x => x.Key == id); c.Remove(col); c.Insert(c.FindIndex(x => x.Key == "tipo") + 1, col); }
             }
-            if (moved != "3" && c.All(x => x.Key != "durata")) { int at = c.FindIndex(x => x.Key == "dim"); c.Insert(at < 0 ? c.Count : at, DefaultColumns.First(x => x.Key == "durata")); }   // up to 0.7.3 there was no duration: added once
+            if (moved < 3 && c.All(x => x.Key != "durata")) { int at = c.FindIndex(x => x.Key == "dim"); c.Insert(at < 0 ? c.Count : at, DefaultColumns.First(x => x.Key == "durata")); }   // up to 0.7.3 there was no duration: added once
+            if (moved < 4 && c.All(x => x.Key != "tracce")) { int at = c.FindIndex(x => x.Key == "altre"); c.Insert(at < 0 ? c.Count : at + 1, DefaultColumns.First(x => x.Key == "tracce")); }   // up to 0.7.5 there was no number of tracks
             Columns = c.ToArray();
         }
         // An index entry moved by the app stays in the index with its new path
@@ -707,7 +708,7 @@ namespace MovieQualityChecker
             lock (saving) try
             {
                 XElement r;
-                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 3), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Has3D ? null : new XAttribute("no3d", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Seconds != 0 ? new XAttribute("s", Math.Round(e.Value.Seconds, 2)) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
+                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 4), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Has3D ? null : new XAttribute("no3d", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Seconds != 0 ? new XAttribute("s", Math.Round(e.Value.Seconds, 2)) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
                     e.Value.Tracks.Select(t => new XElement("t", new XAttribute("l", t.Lang), new XAttribute("c", t.Codec), new XAttribute("p", t.Profile), new XAttribute("n", t.Title),
                         new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null, t.Set ? new XAttribute("u", 1) : null)))));
                 Directory.CreateDirectory(Path.GetDirectoryName(FILE));
@@ -1847,7 +1848,8 @@ namespace MovieQualityChecker
             {
                 case "film": return L.T("Movie", "Film");
                 case "tipo": return L.T("Type", "Tipo");
-                case "altre": return L.T("Other languages", "Altre lingue");
+                case "altre": return L.T("Other languages (3D)", "Altre lingue (3D)");
+                case "tracce": return L.T("Audio tracks", "Tracce audio");
                 case "video": return "Video";
                 case "hdr": return "HDR";
                 case "durata": return L.T("Duration", "Durata");
@@ -1890,6 +1892,7 @@ namespace MovieQualityChecker
                 case "altre": return f.OthersBut(shown).Select(t => t.Rank).DefaultIfEmpty(-1).Max();
                 case "video": return f.Video;
                 case "hdr": return f.HdrRank * 10000000L + f.Video;   // format and Dolby Vision profile first, then bitrate
+                case "tracce": return f.Tracks.Count;
                 case "durata": return f.Seconds;
                 case "dim": return f.Size;
                 case "tipo": return Array.IndexOf(KINDS, f.Kind) * 10000000L + f.Video;   // best type first, then bitrate
@@ -1915,6 +1918,7 @@ namespace MovieQualityChecker
                 case "hdr":
                     c.Text = f.IsAudio || f.Err != null ? "-" : f.DvMark + f.HdrLabel;
                     color = f.IsAudio || f.Err != null || f.Dv == "" && f.HdrRank < 2 ? Color.Gray : f.Dv == "" ? Color.RoyalBlue : f.DvMark.StartsWith("\u2717") ? Color.Chocolate : Color.DarkViolet; break;
+                case "tracce": c.Text = f.Tracks.Count == 0 ? "-" : f.Tracks.Count.ToString(); break;   // all of them, commentary too: it takes space
                 case "durata": c.Text = f.Seconds > 0 ? TimeSpan.FromSeconds(f.Seconds).ToString(@"h\:mm\:ss") : "-"; break;
                 case "dim": c.Text = Fmt(f.Size); break;
                 case "cartella": c.Text = Rel(f.Dir); break;
@@ -1931,7 +1935,7 @@ namespace MovieQualityChecker
         }
 
         // Extra width on screen only, never saved: without language columns the others get wider
-        int Extra(string id) { return (id == "altre" && !L.It ? 20 : 0) + (langCols ? 0 : id == "film" ? 140 : id == "altre" ? 60 : id == "cartella" ? 260 : 0); }   // "Other languages" is wider than the Italian title
+        int Extra(string id) { return (id == "altre" ? L.It ? 25 : 45 : 0) + (langCols ? 0 : id == "film" ? 140 : id == "altre" ? 60 : id == "cartella" ? 260 : 0); }   // the title of "altre" is wider than the saved width
 
         // Columns to show now: the saved layout minus the ones this list does not need
         void ShowColumns()
@@ -1939,7 +1943,7 @@ namespace MovieQualityChecker
             var want = Cache.Columns.Where(c => !(cur.ForAudio && (c.Key == "video" || c.Key == "hdr" || c.Key == "tipo" || c.Key == "prova")) && (langCols || !Cache.IsLang(c.Key))).ToList();
             if (lv.Columns.Cast<ColumnHeader>().Select(h => h.Name + ":" + h.Width + ":" + h.DisplayIndex).SequenceEqual(want.Select((c, i) => c.Key + ":" + (c.Value + Extra(c.Key)) + ":" + i))) return;
             laying = true; lv.Columns.Clear();
-            foreach (var c in want) lv.Columns.Add(Title(c.Key), c.Value + Extra(c.Key), c.Key == "video" || c.Key == "durata" || c.Key == "dim" ? HorizontalAlignment.Right : HorizontalAlignment.Left).Name = c.Key;
+            foreach (var c in want) lv.Columns.Add(Title(c.Key), c.Value + Extra(c.Key), c.Key == "video" || c.Key == "tracce" || c.Key == "durata" || c.Key == "dim" ? HorizontalAlignment.Right : HorizontalAlignment.Left).Name = c.Key;
             laying = false;
         }
 
