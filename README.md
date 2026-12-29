@@ -49,14 +49,15 @@ Right-click a movie, then "Choose how to open it": you see Dolby Vision with the
 |---|---|---|
 | ✓ | 5, 7 (FEL and MEL), 8.1, 8.4, 8.6 | Works with that build |
 | (✓) | One of those, but not declared by the file | Works only if opened from this app (MKV only, experimental) |
-| ✗ | Others, such as 10 (AV1) or 8.2 | Plays without Dolby Vision, usually in HDR10 |
+| ✓ or ✗ | 10.1 and 10.4 (AV1) | Works with a changed copy of that build, not yet with the official one (see below) |
+| ✗ | Others, such as 8.2 or 10.0 | Plays without Dolby Vision, usually in HDR10 |
 
 - **Undeclared Dolby Vision:** some files carry it but do not say so, and players ignore it. The app adds the missing declaration while Kodi reads the movie, without changing or copying the file. Keep the app open until the movie ends.
 - **No Dolby Vision logo on the TV?** Many TVs show it only when the signal changes. Stop the movie, wait a few seconds in the Kodi menu and start it again.
 - **Dolby Vision stops when another window covers the movie.** Keep other windows on another screen.
-- **8.6 is an 8.1 with the wrong label.** It is left over when a 4K Blu-ray (profile 7) is converted. The picture is the same and that Kodi build plays it in Dolby Vision; stricter players may fall back to HDR10.
+- **8.6 is an 8.1 with the wrong label.** It is left over when a 4K Blu-ray (profile 7) is converted. The picture is the same and that Kodi build accepts it as it is, so it needs no fix (checked in its code and in the data of two movies, not yet on a TV). Stricter players may fall back to HDR10.
 - **Colours too strong?** TVs often keep a separate picture mode for Dolby Vision: while the movie plays, choose a cinema or dark one. Pink and green faces mean that something is really wrong.
-- **Profile 10 (AV1):** test build 4 refuses it. A copy of that build changed to accept 10.1 played it in Dolby Vision in our test, and the change is [proposed to its author](https://github.com/dane-9/xbmc-windows-dv/pull/16); if you choose such a copy, the app marks 10.1 and 10.4 with ✓.
+- **Profile 10 (AV1) works, but not yet with the official build.** Test build 4 refuses it. With a small change to Kodi, a 10.1 movie played in real Dolby Vision on our TV; 10.4 is accepted too, but we had no movie to try. The change is [proposed to the author of the build](https://github.com/dane-9/xbmc-windows-dv/pull/16), with its source code. The app recognises our changed copy and marks these movies with ✓.
 - The profile list was checked on test build 4 and may change in later ones.
 
 ### HDR10+
