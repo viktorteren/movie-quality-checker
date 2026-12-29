@@ -15,7 +15,7 @@ The executable is not signed, so Windows may show a warning the first time. If y
 
 ## What it does
 
-- **Audio:** Atmos by language, DTS:X, 7.1 and 5.1, with the bitrate of each track and whether it is lossless or lossy. Sort by 3D audio first or by fidelity first. If a file does not state the language of a track, set it with a right click (the file itself is not changed).
+- **Audio:** Atmos by language, DTS:X, 7.1 and 5.1, with the bitrate of each track and whether it is lossless or lossy. Choose whether 3D audio or fidelity comes first. If your system does not play Atmos or DTS:X, say so in the Options menu: Atmos in DD+ is only a lossy 5.1 there, so a lossless FLAC or DTS-HD MA track comes before it. If a file does not state the language of a track, set it with a right click (the file itself is not changed).
 - **Video:** Dolby Vision with its profile and, for profile 7, the FEL or MEL layer; HDR10+, HDR10, HLG, SDR; declared peak brightness. On Windows a mark tells whether that Dolby Vision version can [really reach your TV](#getting-the-best-out-of-movies-on-windows).
 - **Type:** Blu-ray folders (BDMV), remuxes, rips, WEB. Folders are recognised by their content, the other types by the file name.
 - **Music:** separate audio files in Atmos or DTS:X.

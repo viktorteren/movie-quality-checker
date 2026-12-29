@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.4.0")]
+[assembly: AssemblyVersion("0.7.5.0")]
 
 namespace MovieQualityChecker
 {
@@ -155,7 +155,9 @@ namespace MovieQualityChecker
             get
             {
                 return Label + "\n" + (Lossless ? L.T("Lossless: identical to the studio master.\nIts bitrate does not measure the quality: in the order it only counts between equal formats.", "Senza perdita: identica al master dello studio.\nIl bitrate non ne misura la qualit\u00e0: nell'ordine conta solo a parit\u00e0 di formato.")
-                    : L.T("Lossy: part of the sound was discarded to save space.\nWith the same format and channels, a higher bitrate is better.", "Compressa: una parte del suono \u00e8 stata scartata per occupare meno.\nA parit\u00e0 di formato e canali, un bitrate pi\u00f9 alto \u00e8 meglio."));
+                    : L.T("Lossy: part of the sound was discarded to save space.\nWith the same format and channels, a higher bitrate is better.", "Compressa: una parte del suono \u00e8 stata scartata per occupare meno.\nA parit\u00e0 di formato e canali, un bitrate pi\u00f9 alto \u00e8 meglio."))
+                    + (!Is3D ? "" : "\n" + string.Format(Lossless ? L.T("On a system without {0} you hear its {1}, still lossless: only the height is lost.", "Su un impianto senza {0} si sente il suo {1}, sempre senza perdita: manca solo l'altezza.")
+                        : L.T("On a system without {0} it becomes a lossy {1}: there a lossless 7.1 or 5.1 track is better.", "Su un impianto senza {0} diventa un {1} compresso: l\u00ec \u00e8 meglio una traccia 7.1 o 5.1 senza perdita."), Atmos ? "Atmos" : "DTS:X", Layout));
             }
         }
         public long Rank { get { return Score * 1000000L + Kbps; } }   // order: format first, then bitrate
@@ -175,7 +177,7 @@ namespace MovieQualityChecker
                     default: c = Codec == "flac" || Codec.StartsWith("pcm") ? 7 : 0; break;
                 }
                 // Lossless 3D, then lossless and lossy 3D in the order chosen in the options, then the other surround tracks; stereo is always last
-                int group = Is3D ? Lossless ? Atmos ? 6 : 5 : Cache.FidelityFirst ? 2 : 4 : Ch <= 2 ? 0 : Lossless ? 3 : 1;
+                int group = Is3D && Cache.Has3D ? Lossless ? Atmos ? 6 : 5 : Cache.FidelityFirst ? 2 : 4 : Ch <= 2 ? 0 : Lossless ? 3 : 1;
                 return group * 1000 + Ch * 10 + c;
             }
         }
@@ -557,6 +559,7 @@ namespace MovieQualityChecker
         public static volatile int KodiDelay;   // the same as MixDelay, when Kodi plays the video
         public static volatile int MixDelay;   // milliseconds the sound of the Atmos MIX is played after the video
         public static volatile bool FidelityFirst;   // audio order: lossless surround before lossy 3D
+        public static volatile bool Has3D = true;   // false: the system has no Atmos or DTS:X, only their plain 7.1 or 5.1 is heard
         public static int InfoHeight = 150;   // height of the details below the list
         public static readonly List<string> Roots = new List<string>();   // folders and single files in the index, never one inside another
         public static readonly HashSet<string> FileRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // which of these are single files
@@ -677,7 +680,7 @@ namespace MovieQualityChecker
                 if (Environment.GetEnvironmentVariable("MQC_CACHE") == null && !File.Exists(FILE) && File.Exists(before)) { Directory.CreateDirectory(Path.GetDirectoryName(FILE)); File.Copy(before, FILE); }
                 if (!File.Exists(FILE)) return;
                 XElement r = XDocument.Load(FILE).Root;
-                Lang = (string)r.Attribute("lang") ?? ""; Advice = r.Attribute("noadvice") == null; InfoHeight = (int?)r.Attribute("info") ?? 150; MixDelay = (int?)r.Attribute("mix") ?? 0; KodiDelay = (int?)r.Attribute("mixkodi") ?? 0; Kodi = (string)r.Attribute("kodi") ?? ""; FidelityFirst = (string)r.Attribute("order") == "fidelity";
+                Lang = (string)r.Attribute("lang") ?? ""; Advice = r.Attribute("noadvice") == null; InfoHeight = (int?)r.Attribute("info") ?? 150; MixDelay = (int?)r.Attribute("mix") ?? 0; KodiDelay = (int?)r.Attribute("mixkodi") ?? 0; Kodi = (string)r.Attribute("kodi") ?? ""; FidelityFirst = (string)r.Attribute("order") == "fidelity"; Has3D = r.Attribute("no3d") == null;
                 if (Lang != "en" && Lang != "it") Lang = "";
                 L.It = L.Pick(Lang);
                 LastRoot = (string)r.Attribute("last") ?? "";
@@ -704,7 +707,7 @@ namespace MovieQualityChecker
             lock (saving) try
             {
                 XElement r;
-                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 3), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Seconds != 0 ? new XAttribute("s", Math.Round(e.Value.Seconds, 2)) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
+                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 3), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Has3D ? null : new XAttribute("no3d", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Seconds != 0 ? new XAttribute("s", Math.Round(e.Value.Seconds, 2)) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
                     e.Value.Tracks.Select(t => new XElement("t", new XAttribute("l", t.Lang), new XAttribute("c", t.Codec), new XAttribute("p", t.Profile), new XAttribute("n", t.Title),
                         new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null, t.Set ? new XAttribute("u", 1) : null)))));
                 Directory.CreateDirectory(Path.GetDirectoryName(FILE));
@@ -1668,11 +1671,12 @@ namespace MovieQualityChecker
             ToolStripMenuItem order = new ToolStripMenuItem(L.T("Order of the audio tracks", "Ordine delle tracce audio"));
             order.DropDownItems.Add(L.T("3D audio first", "Prima l'audio 3D"), null, (s, e) => { Cache.FidelityFirst = false; Cache.Save(); Rebuild(); });
             order.DropDownItems.Add(L.T("Fidelity first  (lossless 7.1 and 5.1 before Atmos in DD+)", "Prima la fedelt\u00e0  (7.1 e 5.1 senza perdita prima dell'Atmos DD+)"), null, (s, e) => { Cache.FidelityFirst = true; Cache.Save(); Rebuild(); });
-            options.DropDownItems.Add(order); options.DropDownItems.Add(language); if (Os.Win) options.DropDownItems.Add(suggest); options.DropDownItems.Add(shownColumns);
+            ToolStripMenuItem has3D = new ToolStripMenuItem(L.T("My system plays Atmos or DTS:X  (if not, they count as plain 7.1 and 5.1)", "Il mio impianto supporta Atmos o DTS:X  (se no, valgono come normali 7.1 e 5.1)"), null, (s, e) => { Cache.Has3D = !Cache.Has3D; Cache.Save(); Rebuild(); });
+            options.DropDownItems.Add(has3D); options.DropDownItems.Add(order); options.DropDownItems.Add(language); if (Os.Win) options.DropDownItems.Add(suggest); options.DropDownItems.Add(shownColumns);
             options.DropDownItems.Add(new ToolStripSeparator());
             options.DropDownItems.Add(L.T("Check for updates", "Controlla aggiornamenti"), null, (s, e) => CheckUpdate(true));
             shownColumns.DropDownItems.Add(L.T("Reset columns", "Ripristina le colonne"));   // there is always one item, so the submenu opens
-            options.DropDownOpening += (s, e) => { language.Enabled = !Busy && !moving; suggest.Checked = Cache.Advice; ((ToolStripMenuItem)order.DropDownItems[0]).Checked = !Cache.FidelityFirst; ((ToolStripMenuItem)order.DropDownItems[1]).Checked = Cache.FidelityFirst; FillColumnsMenu(shownColumns); };
+            options.DropDownOpening += (s, e) => { language.Enabled = !Busy && !moving; suggest.Checked = Cache.Advice; has3D.Checked = order.Enabled = suggest.Enabled = Cache.Has3D; ((ToolStripMenuItem)order.DropDownItems[0]).Checked = !Cache.FidelityFirst; ((ToolStripMenuItem)order.DropDownItems[1]).Checked = Cache.FidelityFirst; FillColumnsMenu(shownColumns); };
             bar.Items.Add(options); Controls.Add(bar); MainMenuStrip = bar;
 
             btnBrowse.Click += (s, e) => { string d = PickFolder(L.T("Folder with the movies to scan", "Cartella dei film da analizzare"), txtPath.Text); if (d != null) txtPath.Text = d; };
@@ -2686,7 +2690,7 @@ namespace MovieQualityChecker
         // false = do not open the movie
         bool Advised(Film f, bool mpcBe)
         {
-            if (advised || !Cache.Advice) return true;
+            if (advised || !Cache.Advice || !Cache.Has3D) return true;
             string exe = mpcBe || f.IsDisc ? "" : Players.DefaultExe(f.FullPath);
             if (!Players.Advise(f.Atmos || f.DtsX, mpcBe, exe, f.IsDisc)) return true;
             advised = true;

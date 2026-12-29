@@ -81,7 +81,7 @@ if ($reopened) {
 }
 
 function Test-Pure {
-    # quality order of the tracks, best first, with the two choices of the options
+    # quality order of the tracks, best first, with the choices of the options
     function Test-Order($name, $tracks) {
         $rank = foreach ($x in $tracks) { $q = $x.Split('|'); $k = New-Object MovieQualityChecker.Track; $k.Codec = $q[0]; $k.Profile = $q[1]; $k.Ch = [int]$q[2]; $k.Kbps = [int]$q[3]; $k.Rank }
         Check (($rank -join ' ') -eq (($rank | Sort-Object -Descending -Unique) -join ' ')) "order, $name"
@@ -91,7 +91,11 @@ function Test-Pure {
     Test-Order '3D audio first: DTS:X before Atmos in DD+, lossless 5.1 before lossy 7.1' ($best + $plus + $loss + $rest)
     $Ca::FidelityFirst = $true; $Ca::Save(); $Ca::FidelityFirst = $false; $Ca::Load()
     Test-Order 'fidelity first, kept by Save and Load: lossless surround before Atmos in DD+' ($best + $loss + $plus + $rest)
-    $Ca::FidelityFirst = $false; $Ca::Save()
+    $Ca::Has3D = $false; $Ca::Save(); $Ca::Has3D = $true; $Ca::Load()
+    Test-Order 'no Atmos system: TrueHD Atmos is a lossless 7.1, Atmos in DD+ a lossy 5.1' ($best[0], 'dts|DTS-HD MA + DTS:X|8|3900' + 'flac||8|1500', 'truehd|Dolby TrueHD + Dolby Atmos|6|3000', 'flac||6|900', 'eac3||8|768', 'dts|DTS|6|1509' + $plus + 'ac3||6|640', 'flac||2|900')
+    $k = New-Object MovieQualityChecker.Track; $k.Codec = 'eac3'; $k.Profile = 'Dolby Digital Plus + Dolby Atmos'; $k.Ch = 6; $plain = New-Object MovieQualityChecker.Track; $plain.Codec = 'flac'; $plain.Ch = 8
+    Check ($k.QualityHelp -like '*without Atmos it becomes a lossy 5.1*' -and $plain.QualityHelp -notlike '*without*') 'explanation: what Atmos becomes on a system without it'
+    $Ca::Has3D = $true; $Ca::FidelityFirst = $false; $Ca::Save()
     $a = New-Object MovieQualityChecker.Track; $a.Codec = 'truehd'; $a.Ch = 8; $a.Kbps = 5000; $b = New-Object MovieQualityChecker.Track; $b.Codec = 'truehd'; $b.Ch = 8; $b.Kbps = 2500
     Check ($a.Rank -gt $b.Rank -and $a.Quality -eq 'lossless') 'order: with the same format the higher bitrate comes first, lossless tracks too'
     # language: default from the system, a saved choice wins
@@ -345,6 +349,9 @@ function Test-Watch {
     Check ($el -ge 0 -and ($script:asked -join '|') -eq 'Remove audio tracks  (1/2)|Remove audio tracks  (2/2)' -and $first -and (& $sounds "$first.mkv") -eq 1 -and (& $sounds "$second.mkv") -eq 2 -and (& $sounds "$second (fewer tracks).mkv") -eq 1 -and @(Get-ChildItem "$R\C" -Filter '*.part').Count -eq 0) "tracks: queue of two movies, one replaced and one kept (${el}s): $($script:end -replace '\s+', ' ')"
     $durations = Get-F 'lv' | ForEach-Object { $l = $_; $l.Items | ForEach-Object { $_.Tag.Name + '=' + $_.SubItems[$l.Columns['durata'].Index].Text } }; Check ($durations -contains 'queue.mkv=0:00:10') "duration column: $($durations -join ' ')"
     $Ca::Remove("$R\C\queue.mkv"); Remove-Item "$R\C\queue*.mkv"
+    # the option for a system without Atmos, from the menu: twice, so the rest runs with the default
+    $states = foreach ($n in 1, 2) { $options = $w.MainMenuStrip.Items[0]; [void][Windows.Forms.ToolStripDropDownItem].GetMethod('OnDropDownShow', $fl).Invoke($options, @([EventArgs]::Empty)); $had = @($options.DropDownItems | Where-Object { $_.Text -like 'My system plays*' }); "$($had[0].Checked) $($options.DropDownItems[1].Enabled)"; $had[0].PerformClick(); $Ca::Has3D }
+    $lv = Get-F 'lv'; Check (($states -join '|') -eq 'True True|False|False False|True') "option: system without Atmos, on and off: $($states -join '|')"
     Open-Menu '*.mkv'; Check ($item.Text -match '\((\d+) files\)' -and [int]$Matches[1] -ge 4) "language of more files together: $($item.Text)"
     $all = $T.GetMethod('AllLanguages', ([Reflection.BindingFlags]'Static,NonPublic')).Invoke($null, @()); $code = { param($x) $T.GetMethod('LangCode', ([Reflection.BindingFlags]'Static,NonPublic')).Invoke($null, @($x, $all)) }
     Check ((& $code 'japanese') -eq 'jpn' -and (& $code 'GER') -eq 'deu' -and (& $code 'und') -eq '' -and (& $code 'nonsense') -eq '') "typed language: name or code, $($all.Count) known"
