@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.7.0")]
+[assembly: AssemblyVersion("0.7.8.0")]
 
 namespace MovieQualityChecker
 {
@@ -1716,7 +1716,9 @@ namespace MovieQualityChecker
                 else if (first != "") { txtPath.Text = first; StartScan(true); }
             };
             watch.Tick += (s, e) => WatchTick(); watch.Start();
-            FormClosing += (s, e) => { if (copying != null && !copying.MayClose(e.CloseReason == CloseReason.UserClosing)) { e.Cancel = true; return; } removals.Clear(); watch.Stop(); Scanner.Cancel = true; Cache.Save(); };
+            FormClosing += (s, e) => { if (copying != null && !copying.MayClose(e.CloseReason == CloseReason.UserClosing)) { e.Cancel = true; return; }
+                if (moves.Count > 0 && e.CloseReason == CloseReason.UserClosing && MessageBox.Show(this, L.T("Moves still in the queue: ", "Spostamenti ancora in coda: ") + moves.Count + L.T(".\n\nThey will not be done. Close anyway?", ".\n\nNon verranno fatti. Chiudo lo stesso?"), "Movie quality checker", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { e.Cancel = true; return; }
+                moves.Clear(); removals.Clear(); watch.Stop(); Scanner.Cancel = true; Cache.Save(); };
 #if !LINUX
             FormClosing += (s, e) => { if (!e.Cancel && mixing != null) mixing.Close(); };
 #endif
@@ -2316,6 +2318,7 @@ namespace MovieQualityChecker
 
         void WatchTick()
         {
+            if (moves.Count > 0 && !relocating && !moving && !Busy) { Relocate(); return; }
             if (probe == null || worker != null || moving || dragOut || menu.Visible || dirMenu.Visible || (Visible && !CanFocus)) return;   // the list must not change under your hands
             DateTime now = DateTime.UtcNow; List<string> due;
             if ((now - lastWatch).TotalSeconds > 60) Watch();
@@ -2761,7 +2764,8 @@ namespace MovieQualityChecker
         // Movies waiting for a new file with fewer audio tracks, made one after the other
         sealed class Removal { public Film Film; public int[] Keep; public bool Replace, Forever; public long Written; public string Ffmpeg; }
         readonly Queue<Removal> removals = new Queue<Removal>(); readonly List<string> removed = new List<string>(), notRemoved = new List<string>(); string removing = "";
-        bool CanRemove(Film f) { return CanCopy(f) && f.Tracks.Count > 1 && !f.FullPath.Equals(removing, StringComparison.OrdinalIgnoreCase) && !removals.Any(r => r.Film.FullPath.Equals(f.FullPath, StringComparison.OrdinalIgnoreCase)); }
+        bool Trimming(Film f) { return f.FullPath.Equals(removing, StringComparison.OrdinalIgnoreCase) || removals.Any(r => r.Film.FullPath.Equals(f.FullPath, StringComparison.OrdinalIgnoreCase)); }
+        bool CanRemove(Film f) { return CanCopy(f) && f.Tracks.Count > 1 && !Trimming(f) && !leaving.Contains(f.FullPath); }
         void RemoveTracks()
         {
             List<Film> s = Sel().Where(CanRemove).ToList(); if (s.Count == 0 || Busy || moving || probe == null) return; string ffmpeg = CopyTool(); if (ffmpeg == null) return;
@@ -2903,22 +2907,44 @@ namespace MovieQualityChecker
             }
         }
 
+        // Moves run one at a time: the window stays usable during a move, and two together would only slow each other down
+        sealed class Relocation { public string[] Paths; public string Dest; }
+        readonly Queue<Relocation> moves = new Queue<Relocation>(); readonly HashSet<string> leaving = new HashSet<string>(StringComparer.OrdinalIgnoreCase); bool relocating;
         void MoveSelected()
         {
-            List<Film> s = Sel(); if (s.Count == 0 || Busy) return;
+            if (Busy) return; List<Film> s = Sel(), free = s.Where(f => !leaving.Contains(f.FullPath) && !Trimming(f)).ToList(); if (s.Count > free.Count) lblStatus.Text = L.T("Left out, already in a queue: ", "Esclusi, gi\u00e0 in una coda: ") + Count(s.Count - free.Count);
+            s = free; if (s.Count == 0) return;
             StopQuiet();   // the running check must not change the list during the move
             string dest = PickFolder(string.Format(L.T("Where should I move the selected {0}? You can also create a new folder.", "Dove sposto {0} selezionati? Puoi anche creare una cartella nuova."), Count(s.Count)), lastDest ?? folder);
             if (dest == null) return;
             string names = string.Join("\n", s.Take(12).Select(f => "- " + f.Name).ToArray()) + (s.Count > 12 ? L.T("\n... and others: ", "\n... e altri ") + (s.Count - 12) : "");
-            if (MessageBox.Show(this, string.Format(L.T("Move {0} to\n{1}\n\n{2}", "Sposto {0} in\n{1}\n\n{2}"), Count(s.Count), dest, names), L.T("Confirm move", "Conferma spostamento"), MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
-            lastDest = dest;
-            List<string> errors;
-            string[] before = films.Select(f => f.FullPath).ToArray();
-            int ok; moving = true; try { ok = Mover.Move(s, films, dest, out errors); } finally { moving = false; }
-            for (int i = 0; i < before.Length; i++) if (before[i] != films[i].FullPath) Cache.Moved(before[i], films[i].FullPath);
-            Cache.Save(); FillRoots();
-            BuildDirs(); BuildTree(); FillList();
-            Remember(); lblStatus.Text = string.Format(L.T("Moved {0} of {1} to {2}", "Spostati {0} su {1} in {2}"), Count(ok), s.Count, dest);
+            if (MessageBox.Show(this, string.Format(L.T("Move {0} to\n{1}\n\n{2}", "Sposto {0} in\n{1}\n\n{2}"), Count(s.Count), dest, names) + (moving ? L.T("\n\nIt starts when the operation in progress ends.", "\n\nParte quando finisce l'operazione in corso.") : ""), L.T("Confirm move", "Conferma spostamento"), MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            lastDest = dest; QueueMove(s.Select(f => f.FullPath).ToArray(), dest);
+        }
+        void QueueMove(string[] paths, string dest)
+        {
+            moves.Enqueue(new Relocation { Paths = paths, Dest = dest }); leaving.UnionWith(paths);
+            if (relocating || moving) lblStatus.Text = L.T("Moves in the queue: ", "Spostamenti in coda: ") + moves.Count; else Relocate();   // otherwise the running loop or WatchTick starts it
+        }
+        void Relocate()
+        {
+            List<string> errors = new List<string>(); relocating = true;
+            try
+            {
+                while (moves.Count > 0 && !Busy && !moving && !IsDisposed)
+                {
+                    StopQuiet(); Relocation r = moves.Dequeue(); List<Film> s = films.Where(f => r.Paths.Contains(f.FullPath, StringComparer.OrdinalIgnoreCase)).ToList(); List<string> bad;
+                    errors.AddRange(r.Paths.Where(p => !s.Any(f => f.FullPath.Equals(p, StringComparison.OrdinalIgnoreCase))).Select(p => Path.GetFileName(p) + L.T(": no longer there", ": non c'\u00e8 pi\u00f9")));
+                    lblStatus.Text = string.Format(L.T("Moving {0} to {1}", "Sposto {0} in {1}"), Count(s.Count), r.Dest);
+                    List<Film> all = films; string[] before = all.Select(f => f.FullPath).ToArray();
+                    int ok; moving = true; try { ok = Mover.Move(s, all, r.Dest, out bad); } finally { moving = false; leaving.ExceptWith(r.Paths); }
+                    for (int i = 0; i < before.Length; i++) if (before[i] != all[i].FullPath) Cache.Moved(before[i], all[i].FullPath);
+                    Cache.Save(); errors.AddRange(bad); if (IsDisposed) return;
+                    FillRoots(); BuildDirs(); BuildTree(); FillList();
+                    Remember(); lblStatus.Text = string.Format(L.T("Moved {0} of {1} to {2}", "Spostati {0} su {1} in {2}"), Count(ok), r.Paths.Length, r.Dest);
+                }
+            }
+            finally { relocating = false; }
             if (errors.Count > 0) MessageBox.Show(this, L.T("Not moved:\n\n", "Non spostati:\n\n") + string.Join("\n\n", errors.ToArray()), "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
