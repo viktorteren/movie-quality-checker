@@ -303,11 +303,11 @@ namespace MovieQualityChecker
             }
         }
         // The mix has only the sound of the dubbed track, so nobody speaks another language. For each frequency, the original only says how much of
-        // it comes from which object: that part of the dubbed channels is moved there. Everything added up is still the dubbed track.
+        // it comes from which object: that part of the dubbed channels is moved there, at the level it has in the original.
         const int WIN = 2048, HOP = WIN / 2;
         readonly double[][] re = Enumerable.Range(0, BED + SLOTS).Select(i => new double[WIN]).ToArray(), im = Enumerable.Range(0, BED + SLOTS).Select(i => new double[WIN]).ToArray();
         readonly double[][] power = Enumerable.Range(0, SLOTS).Select(i => new double[HOP + 1]).ToArray(), fold = Enumerable.Range(0, SLOTS).Select(i => new double[BED]).ToArray();
-        readonly double[] window = Enumerable.Range(0, WIN).Select(i => Math.Sin(Math.PI * (i + 0.5) / WIN)).ToArray(); bool rear, side;
+        readonly double[] window = Enumerable.Range(0, WIN).Select(i => Math.Sin(Math.PI * (i + 0.5) / WIN)).ToArray(); readonly double[] want = new double[SLOTS], got = new double[SLOTS]; bool rear, side;
         void Move()
         {
             for (long h; (h = Interlocked.Read(ref movedEnd)) + WIN <= Math.Min(Interlocked.Read(ref dubEnd), Interlocked.Read(ref objEnd)); Interlocked.Exchange(ref movedEnd, h + HOP))
@@ -337,6 +337,13 @@ namespace MovieQualityChecker
                         for (int s = 0; s < used; s++) if (s != Lfe && apart[s] && fold[s][c] > 0) { double part = fold[s][c] * Math.Sqrt(power[s][f]) / all; gone += part; re[BED + s][f] += part * a; im[BED + s][f] += part * b; }
                         r[f] = -gone * a; m[f] = -gone * b;
                     }
+                }
+                for (int s = 0; s < used; s++)   // sharing out makes the moved sounds weaker than in the original: raised to its level, by 10 dB at most
+                {
+                    if (s == Lfe || !apart[s]) continue; double[] r = re[BED + s], m = im[BED + s]; double w = 0, g = 0, level = Gain[place / (SLOTS * 3)];
+                    for (int f = 0; f <= HOP; f++) { w += power[s][f]; g += r[f] * r[f] + m[f] * m[f]; }
+                    want[s] = 0.8 * want[s] + 0.2 * w * level * level; got[s] = 0.8 * got[s] + 0.2 * g; double up = Math.Max(1, Math.Min(3.2, Math.Sqrt(want[s] / (got[s] + 1e-9))));
+                    for (int f = 0; f <= HOP; f++) { r[f] *= up; m[f] *= up; }
                 }
                 for (int c = 0; c < BED + SLOTS; c++)
                 {

@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.2.0")]
+[assembly: AssemblyVersion("0.7.3.0")]
 
 namespace MovieQualityChecker
 {
