@@ -270,6 +270,9 @@ function Test-Delete {
     $open = [IO.File]::OpenRead("$d\Film.Extended.mkv"); try { Remove-Films (New-Film 'Film.Extended.mkv'), (New-Film 'Missing.mkv') } finally { $open.Close() }
     Check ((Left) -eq 'Film.Extended.ita.srt Film.Extended.mkv Filmed.srt' -and $gone.Count -eq 0 -and $err.Count -eq 2) 'delete: a movie in use stays with its subtitles, a missing one is reported'
     Check ([MovieQualityChecker.Updater]::Package([version]'1.2.3') -eq 'https://github.com/viktorteren/movie-quality-checker/releases/download/v1.2.3/MovieQualityChecker.exe') 'update: downloads the proposed version, not the latest one'
+    $sparse = "$d\huge.mkv"; $h = [IO.File]::Create($sparse); $h.Close(); $room = $M::BinSize("$env:SystemDrive\")
+    if ($room -gt 0 -and $room -lt 8TB) { $fits = $M::HasBin($sparse); fsutil sparse setflag $sparse | Out-Null; $h = [IO.File]::OpenWrite($sparse); $h.SetLength($room + 1); $h.Close(); Check ($fits -and -not $M::HasBin($sparse)) "delete: a movie larger than the Recycle Bin ($([int]($room / 1GB)) GB) would be deleted for good" }
+    Remove-Item $sparse
     Check ($M::HasBin("$env:SystemDrive\x.mkv") -and -not $M::HasBin('\\server\share\x.mkv')) 'delete: Recycle Bin on the system drive, not on the network'
 }
 

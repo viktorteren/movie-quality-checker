@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.6.0")]
+[assembly: AssemblyVersion("0.7.7.0")]
 
 namespace MovieQualityChecker
 {
@@ -2759,7 +2759,7 @@ namespace MovieQualityChecker
         }
 
         // Movies waiting for a new file with fewer audio tracks, made one after the other
-        sealed class Removal { public Film Film; public int[] Keep; public bool Replace; public long Written; public string Ffmpeg; }
+        sealed class Removal { public Film Film; public int[] Keep; public bool Replace, Forever; public long Written; public string Ffmpeg; }
         readonly Queue<Removal> removals = new Queue<Removal>(); readonly List<string> removed = new List<string>(), notRemoved = new List<string>(); string removing = "";
         bool CanRemove(Film f) { return CanCopy(f) && f.Tracks.Count > 1 && !f.FullPath.Equals(removing, StringComparison.OrdinalIgnoreCase) && !removals.Any(r => r.Film.FullPath.Equals(f.FullPath, StringComparison.OrdinalIgnoreCase)); }
         void RemoveTracks()
@@ -2772,7 +2772,7 @@ namespace MovieQualityChecker
                 {
                     if (now[i] == null || now[i].Tracks.Count < 2 || !CanRemove(now[i])) continue;
                     using (TrackChoice d = new TrackChoice(new Film[] { now[i] }, new int[] { width[i] }, new int[] { height[i] }, ShownLangs(), now.Length == 1 ? null : (i + 1) + "/" + now.Length))
-                        if (d.ShowDialog(this) == DialogResult.OK) removals.Enqueue(new Removal { Film = now[i], Keep = d.Kept(0), Replace = d.Replace.Checked, Written = File.GetLastWriteTimeUtc(now[i].FullPath).Ticks, Ffmpeg = ffmpeg });
+                        if (d.ShowDialog(this) == DialogResult.OK) removals.Enqueue(new Removal { Film = now[i], Keep = d.Kept(0), Replace = d.Replace.Checked, Forever = d.Forever, Written = File.GetLastWriteTimeUtc(now[i].FullPath).Ticks, Ffmpeg = ffmpeg });
                     NextRemoval();   // the first one starts while the others are chosen
                 }
                 NextRemoval();
@@ -2820,9 +2820,9 @@ namespace MovieQualityChecker
             }
             FileInfo was = new FileInfo(old.FullPath); if (!was.Exists || was.Length != old.Size || was.LastWriteTimeUtc.Ticks != r.Written) { Kept(old, part, target); return; }
             long size = new FileInfo(part).Length; StopQuiet(); moving = true; string key = old.Name + "|" + size + "|" + File.GetLastWriteTimeUtc(part).Ticks;
-            copying.Work(() => Mover.Swap(old.FullPath, part, Mover.HasBin), true, failed =>
+            copying.Work(() => Mover.Swap(old.FullPath, part, x => !r.Forever || Mover.HasBin(x)), true, failed =>   // deleted for good only if the window said so
             {
-                moving = false; if (failed != null) { notRemoved.Add(old.Name + "\n" + failed.Message); copying.Close(); return; }
+                moving = false; if (failed != null && File.Exists(part)) { Kept(old, part, target); return; } if (failed != null) { notRemoved.Add(old.Name + "\n" + failed.Message); copying.Close(); return; }
                 foreach (Film f in films.Where(x => x.FullPath.Equals(old.FullPath, StringComparison.OrdinalIgnoreCase)))   // the data already read stay
                 {
                     if (f.Tracks.Count == old.Tracks.Count)
@@ -2852,7 +2852,7 @@ namespace MovieQualityChecker
             string text = string.Format(L.T("Delete {0} ({1})?\n\n{2}", "Elimino {0} ({1})?\n\n{2}"), Count(s.Count), Fmt(s.Sum(f => f.Size)), names)
                 + (side > 0 ? string.Format(L.T("\n\nFiles with the same name, such as subtitles, that go too: {0}", "\n\nFile con lo stesso nome, per esempio sottotitoli, eliminati insieme: {0}"), side) : "")
                 + (forever < s.Count ? "\n\n" + L.T("To the Recycle Bin: ", "Nel Cestino: ") + (s.Count - forever) : "")
-                + (forever > 0 ? "\n\n" + L.T("DELETED FOR GOOD, no Recycle Bin on that drive: ", "ELIMINATI PER SEMPRE, su quel disco non c'\u00e8 il Cestino: ") + forever : "");
+                + (forever > 0 ? "\n\n" + L.T("DELETED FOR GOOD, no Recycle Bin on that drive or too large for it: ", "ELIMINATI PER SEMPRE, su quel disco non c'\u00e8 il Cestino o sono troppo grandi per starci: ") + forever : "");
             if (MessageBox.Show(this, text, L.T("Confirm deletion", "Conferma eliminazione"), MessageBoxButtons.OKCancel, forever > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
             List<string> errors, gone;
             moving = true; try { gone = Mover.Delete(plan, Mover.HasBin, out errors); } finally { moving = false; }
@@ -2937,10 +2937,22 @@ namespace MovieQualityChecker
             return files.Where(x => named(x, f.FullPath) && !Scanner.IsVideo(x) && !others.Any(o => named(x, o))).ToList();
         }
 
-        // Only fixed disks of this PC have a Recycle Bin: network and removable drives delete for good
+        // Only fixed disks of this PC have a Recycle Bin: network and removable drives delete for good. So does Windows with a file larger than the whole bin
         public static bool HasBin(string path)
         {
-            try { return Os.Win && !path.StartsWith(@"\\") && new DriveInfo(Path.GetPathRoot(path)).DriveType == DriveType.Fixed; } catch { return false; }
+            try { return Os.Win && !path.StartsWith(@"\\") && new DriveInfo(Path.GetPathRoot(path)).DriveType == DriveType.Fixed && (!File.Exists(path) || new FileInfo(path).Length <= BinSize(Path.GetPathRoot(path))); } catch { return false; }
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern bool GetVolumeNameForVolumeMountPoint(string root, StringBuilder name, int length);
+        // Largest size the user has set for the bin of a drive, 0 = turned off
+        public static long BinSize(string root)
+        {
+            StringBuilder id = new StringBuilder(60); if (!GetVolumeNameForVolumeMountPoint(root, id, id.Capacity)) return long.MaxValue;
+            using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\" + Regex.Match(id.ToString(), @"\{.+\}").Value))
+            {
+                if (k == null) return long.MaxValue;   // never used: Windows asks by itself if a file is too big
+                return 1.Equals(k.GetValue("NukeOnDelete")) ? 0 : k.GetValue("MaxCapacity") is int ? (long)(int)k.GetValue("MaxCapacity") << 20 : long.MaxValue;
+            }
         }
 
         // Deletes the movies and exactly the side files listed for each; returns the paths that are really gone

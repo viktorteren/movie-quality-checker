@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -142,8 +143,35 @@ namespace MovieQualityChecker
 
         static string Number(double n) { return n.ToString("0.########", Inv); }
 
+#if LINUX
+        static void ReadAhead(string path, Process p) { }
+#else
+        [StructLayout(LayoutKind.Sequential)] struct IoCounters { public ulong Reads, Writes, Others, ReadBytes, WriteBytes, OtherBytes; }
+        [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(IntPtr process, out IoCounters io);
+        // ffmpeg reads in small pieces, and a hard disk loses its time moving between them and the new file.
+        // The movie is read here first, in large bursts: ffmpeg then finds it in the file cache of Windows
+        static void ReadAhead(string path, Process p)
+        {
+            const long AHEAD = 512L << 20;
+            try
+            {
+                using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1))
+                {
+                    byte[] block = new byte[16 << 20]; bool burst = true; IoCounters io;
+                    while (!p.HasExited && GetProcessIoCounters(p.Handle, out io))
+                    {
+                        long at = (long)io.ReadBytes; if (f.Position < at) f.Position = at;
+                        if (f.Position - at < AHEAD / 4) burst = true; else if (f.Position - at >= AHEAD) burst = false;
+                        if (!burst) Thread.Sleep(20); else if (f.Read(block, 0, block.Length) == 0) return;
+                    }
+                }
+            }
+            catch { }   // only a help: ffmpeg reads the file by itself anyway
+        }
+#endif
+
         // expected: size of the new file, for the progress. ffmpeg does not always tell the time it has reached
-        void Copy(string args, string part, double expected)
+        void Copy(string args, string part, double expected, string source = null)
         {
             Stopped(); Step = L.T("Copying tracks", "Copia delle tracce"); Percent = 0;
             List<string> errors = new List<string>(); object errorLock = new object(); long total = -1;
@@ -151,6 +179,7 @@ namespace MovieQualityChecker
             si.StandardOutputEncoding = Encoding.UTF8; si.StandardErrorEncoding = Encoding.UTF8;
             using (Process p = new Process { StartInfo = si })
             {
+                Thread ahead = null;
                 try
                 {
                     p.ErrorDataReceived += (s, e) => { if (e.Data != null) lock (errorLock) { if (errors.Count < 20) errors.Add(e.Data); } };
@@ -158,6 +187,7 @@ namespace MovieQualityChecker
                     try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
                     if (Cancel) try { p.Kill(); } catch { }
                     p.BeginErrorReadLine();
+                    if (source != null) { ahead = new Thread(() => ReadAhead(source, p)) { IsBackground = true }; ahead.Start(); }
                     string line;
                     while ((line = p.StandardOutput.ReadLine()) != null)
                     {
@@ -175,6 +205,7 @@ namespace MovieQualityChecker
                 {
                     lock (childLock) children.Remove(p);
                     try { if (!p.HasExited) p.Kill(); } catch { }
+                    if (ahead != null) ahead.Join();   // the original must be free before it is replaced
                 }
             }
         }
@@ -196,7 +227,7 @@ namespace MovieQualityChecker
                 StringBuilder a = new StringBuilder("-y -v error -nostdin -nostats -progress pipe:1 -i ").Append(Os.Quote(source)).Append(" -map 0");
                 foreach (Track t in f.Tracks.Where(t => !audio.Any(k => k.Stream == t.Stream))) a.Append(" -map -0:a:").Append(t.Stream.ToString(Inv));
                 a.Append(" -c copy -default_mode passthrough -disposition:v:0 +default -f matroska ").Append(Os.Quote(part));
-                mine = true; Copy(a.ToString(), part, s.Size - f.Tracks.Except(audio).Sum(t => TrackChoice.Bytes(f, t))); Unchanged(new Source[] { s }); Verify(part, f, w, h, audio, subtitles); Stopped(); return part;
+                mine = true; Copy(a.ToString(), part, s.Size - f.Tracks.Except(audio).Sum(t => TrackChoice.Bytes(f, t)), source); Unchanged(new Source[] { s }); Verify(part, f, w, h, audio, subtitles); Stopped(); return part;
             }
             catch (OperationCanceledException) { if (mine) Remove(part); throw; }
             catch (Exception ex) { if (mine) Remove(part); if (Cancel) throw new OperationCanceledException(); if (ex is IOException) throw; throw new IOException(L.T("Could not copy the tracks: ", "Non riesco a copiare le tracce: ") + ex.Message); }
@@ -330,6 +361,7 @@ namespace MovieQualityChecker
         readonly Button ok = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = L.T("Create", "Crea"), DialogResult = DialogResult.OK };
         public readonly CheckedListBox List = new CheckedListBox { CheckOnClick = true, HorizontalScrollbar = true, Width = 860 };
         public readonly CheckBox Subtitles = new CheckBox { AutoSize = true, Checked = true, Text = L.T("Also the subtitles of the other file", "Anche i sottotitoli dell'altro file") };
+        public readonly bool Forever;   // the original would not go to the Recycle Bin
         public readonly CheckBox Replace = new CheckBox { AutoSize = true, MaximumSize = new Size(860, 0) };
         public int Video { get { return video[1] != null && video[1].Checked ? 1 : 0; } }
         public int[] Kept(int file) { return Enumerable.Range(0, tracks.Count).Where(i => owner[i] == file && List.GetItemChecked(i)).Select(i => tracks[i].Stream).ToArray(); }
@@ -376,8 +408,9 @@ namespace MovieQualityChecker
             if (merge) box.Controls.Add(Subtitles);
             else
             {
-                Replace.Text = Mover.HasBin(from[0].FullPath) ? L.T("Replace the original when the new file is ready and checked. The original goes to the Recycle Bin.", "Sostituisci l'originale quando il nuovo file \u00e8 pronto e controllato. L'originale va nel Cestino.")
-                    : L.T("Replace the original when the new file is ready and checked. The original will be DELETED FOR GOOD: there is no Recycle Bin on that drive.", "Sostituisci l'originale quando il nuovo file \u00e8 pronto e controllato. L'originale verr\u00e0 ELIMINATO PER SEMPRE: su quel disco non c'\u00e8 il Cestino."); box.Controls.Add(Replace);
+                Forever = !Mover.HasBin(from[0].FullPath);
+                Replace.Text = !Forever ? L.T("Replace the original when the new file is ready and checked. The original goes to the Recycle Bin.", "Sostituisci l'originale quando il nuovo file \u00e8 pronto e controllato. L'originale va nel Cestino.")
+                    : L.T("Replace the original when the new file is ready and checked. The original will be DELETED FOR GOOD: that drive has no Recycle Bin, or the movie is too large for it.", "Sostituisci l'originale quando il nuovo file \u00e8 pronto e controllato. L'originale verr\u00e0 ELIMINATO PER SEMPRE: su quel disco non c'\u00e8 il Cestino, o il film \u00e8 troppo grande per starci."); box.Controls.Add(Replace);
             }
             box.Controls.Add(total); box.Controls.Add(warning);
             FlowLayoutPanel buttons = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 8, 0, 0) }; Button no = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = count == null ? L.T("Cancel", "Annulla") : L.T("Skip this movie", "Salta questo film"), DialogResult = DialogResult.Cancel };
