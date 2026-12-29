@@ -22,7 +22,7 @@ namespace MovieQualityChecker
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         public volatile bool Cancel;
         public volatile string Step;
-        public volatile int Percent;
+        public volatile float Percent;   // of this step, -1 = unknown
 
         class Source
         {
@@ -74,7 +74,7 @@ namespace MovieQualityChecker
             FileInfo f;
             try { f = new FileInfo(path); if (!f.Exists) throw new FileNotFoundException(); }
             catch { throw new IOException(L.T("File not found: ", "File non trovato: ") + path); }
-            string gaps = Integrity.Check(path, () => Cancel);
+            Step = L.T("Checking the original file", "Controllo il file originale"); Percent = -1; string gaps = Integrity.Check(path, () => Cancel);
             Stopped();
             if (gaps == null) throw new IOException(L.T("This file could not be checked", "Non riesco a controllare questo file"));
             if (gaps != "") throw new IOException(L.T("This file is incomplete or still downloading", "Questo file \u00e8 incompleto o si sta ancora scaricando"));
@@ -142,7 +142,8 @@ namespace MovieQualityChecker
 
         static string Number(double n) { return n.ToString("0.########", Inv); }
 
-        void Copy(string args, string part, double duration)
+        // expected: size of the new file, for the progress. ffmpeg does not always tell the time it has reached
+        void Copy(string args, string part, double expected)
         {
             Stopped(); Step = L.T("Copying tracks", "Copia delle tracce"); Percent = 0;
             List<string> errors = new List<string>(); object errorLock = new object(); long total = -1;
@@ -160,11 +161,7 @@ namespace MovieQualityChecker
                     string line;
                     while ((line = p.StandardOutput.ReadLine()) != null)
                     {
-                        if (line.StartsWith("out_time_us=") || line.StartsWith("out_time_ms="))
-                        {
-                            long us; if (long.TryParse(line.Substring(line.IndexOf('=') + 1), out us) && duration > 0) Percent = Math.Max(0, Math.Min(99, (int)Math.Round(100.0 * us / 1000000.0 / duration)));
-                        }
-                        else if (line.StartsWith("total_size=")) long.TryParse(line.Substring(11), out total);
+                        if (line.StartsWith("total_size=") && long.TryParse(line.Substring(11), out total) && expected > 0) Percent = (float)Math.Max(0, Math.Min(99, 100.0 * total / expected));
                     }
                     p.WaitForExit(); Stopped();
                     lock (errorLock)
@@ -198,8 +195,8 @@ namespace MovieQualityChecker
                 int subtitles = SubtitleCount(probe, source);
                 StringBuilder a = new StringBuilder("-y -v error -nostdin -nostats -progress pipe:1 -i ").Append(Os.Quote(source)).Append(" -map 0");
                 foreach (Track t in f.Tracks.Where(t => !audio.Any(k => k.Stream == t.Stream))) a.Append(" -map -0:a:").Append(t.Stream.ToString(Inv));
-                a.Append(" -c copy -max_interleave_delta 0 -default_mode passthrough -disposition:v:0 +default -f matroska ").Append(Os.Quote(part));
-                mine = true; Copy(a.ToString(), part, f.Seconds); Unchanged(new Source[] { s }); Verify(part, f, w, h, audio, subtitles); Stopped(); return part;
+                a.Append(" -c copy -default_mode passthrough -disposition:v:0 +default -f matroska ").Append(Os.Quote(part));
+                mine = true; Copy(a.ToString(), part, s.Size - f.Tracks.Except(audio).Sum(t => TrackChoice.Bytes(f, t))); Unchanged(new Source[] { s }); Verify(part, f, w, h, audio, subtitles); Stopped(); return part;
             }
             catch (OperationCanceledException) { if (mine) Remove(part); throw; }
             catch (Exception ex) { if (mine) Remove(part); if (Cancel) throw new OperationCanceledException(); if (ex is IOException) throw; throw new IOException(L.T("Could not copy the tracks: ", "Non riesco a copiare le tracce: ") + ex.Message); }
@@ -234,8 +231,8 @@ namespace MovieQualityChecker
                 x.Append(" -map_metadata 0 -map_chapters 0 -copypriorss 0");
                 for (int i = 0; i < bb.Count; i++) x.Append(" -disposition:a:").Append((aa.Count + i).ToString(Inv)).Append(" -default");
                 if (subtitlesOfB) for (int i = 0; i < subB; i++) x.Append(" -disposition:s:").Append((subA + i).ToString(Inv)).Append(" -default");
-                x.Append(" -c copy -max_interleave_delta 0 -default_mode passthrough -disposition:v:0 +default -f matroska ").Append(Os.Quote(part));
-                mine = true; Copy(x.ToString(), part, fa.Seconds); Unchanged(new Source[] { sa, sb }); List<Track> all = aa.Concat(bb).ToList(); Verify(part, fa, wa, ha, all, subA + subB);
+                x.Append(" -c copy -default_mode passthrough -disposition:v:0 +default -f matroska ").Append(Os.Quote(part));
+                mine = true; Copy(x.ToString(), part, sa.Size - fa.Tracks.Except(aa).Sum(t => TrackChoice.Bytes(fa, t)) + bb.Sum(t => TrackChoice.Bytes(fb, t))); Unchanged(new Source[] { sa, sb }); List<Track> all = aa.Concat(bb).ToList(); Verify(part, fa, wa, ha, all, subA + subB);
                 int ia = aa.FindIndex(t => !t.Extra), ib = bb.FindIndex(t => !t.Extra);
                 if (ia >= 0 && ib >= 0 && Math.Abs(Align(part, ia, part, aa.Count + ib, fa.Seconds)) > .1)
                     throw new IOException(L.T("The copied audio tracks do not line up", "Le tracce audio copiate non sono allineate"));
@@ -333,6 +330,7 @@ namespace MovieQualityChecker
         readonly Button ok = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = L.T("Create", "Crea"), DialogResult = DialogResult.OK };
         public readonly CheckedListBox List = new CheckedListBox { CheckOnClick = true, HorizontalScrollbar = true, Width = 860 };
         public readonly CheckBox Subtitles = new CheckBox { AutoSize = true, Checked = true, Text = L.T("Also the subtitles of the other file", "Anche i sottotitoli dell'altro file") };
+        public readonly CheckBox Replace = new CheckBox { AutoSize = true, MaximumSize = new Size(860, 0) };
         public int Video { get { return video[1] != null && video[1].Checked ? 1 : 0; } }
         public int[] Kept(int file) { return Enumerable.Range(0, tracks.Count).Where(i => owner[i] == file && List.GetItemChecked(i)).Select(i => tracks[i].Stream).ToArray(); }
 
@@ -352,12 +350,12 @@ namespace MovieQualityChecker
         {
             string stem = Path.Combine(Path.GetDirectoryName(movie), Path.GetFileNameWithoutExtension(movie) + " (" + more), path = stem + ").mkv"; for (int n = 2; File.Exists(path); n++) path = stem + " " + n + ").mkv"; return path;
         }
-        static long Bytes(Film f, Track t) { return (long)(t.Kbps * 125.0 * f.Seconds); }
+        public static long Bytes(Film f, Track t) { return (long)(t.Kbps * 125.0 * f.Seconds); }
 
-        public TrackChoice(Film[] from, int[] width, int[] height, ICollection<string> shown)
+        public TrackChoice(Film[] from, int[] width, int[] height, ICollection<string> shown, string count = null)
         {
             this.from = from; this.height = height; bool merge = from.Length == 2;
-            Text = merge ? L.T("Merge two versions", "Unisci due versioni") : L.T("Remove audio tracks", "Togli tracce audio"); FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = ShowInTaskbar = false; StartPosition = FormStartPosition.CenterParent; AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; Font = new Font("Segoe UI", 9.5f);
+            Text = merge ? L.T("Merge two versions", "Unisci due versioni") : L.T("Remove audio tracks", "Togli tracce audio") + (count == null ? "" : "  (" + count + ")"); FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = ShowInTaskbar = false; StartPosition = FormStartPosition.CenterParent; AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; Font = new Font("Segoe UI", 9.5f);
             FlowLayoutPanel box = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Padding = new Padding(12) };
             Action<string> say = x => box.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(860, 0), UseMnemonic = false, Text = x, Margin = new Padding(3, 3, 3, 6) });
             if (merge)
@@ -375,8 +373,14 @@ namespace MovieQualityChecker
                 for (int i = 0; i < from[k].Tracks.Count; i++) { Track t = from[k].Tracks[i]; owner.Add(k); tracks.Add(t); List.Items.Add((merge ? (k + 1) + ":  " : "") + (t.Lang == "" ? L.T("Language not stated", "Lingua non dichiarata") : MainForm.Title(t.Lang)) + ",  " + t.Label + (t.Kbps > 0 ? ",  " + MainForm.Fmt(Bytes(from[k], t)) : "") + (t.Title == "" ? "" : ",  \"" + t.Title + "\""), merge || on[i]); }
             }
             List.Height = Math.Min(16, tracks.Count + 1) * (List.ItemHeight + 3) + 8; List.ItemCheck += (s, e) => Total(e.Index, e.NewValue == CheckState.Checked); box.Controls.Add(List);
-            if (merge) box.Controls.Add(Subtitles); box.Controls.Add(total); box.Controls.Add(warning);
-            FlowLayoutPanel buttons = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 8, 0, 0) }; Button no = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = L.T("Cancel", "Annulla"), DialogResult = DialogResult.Cancel };
+            if (merge) box.Controls.Add(Subtitles);
+            else
+            {
+                Replace.Text = Mover.HasBin(from[0].FullPath) ? L.T("Replace the original when the new file is ready and checked. The original goes to the Recycle Bin.", "Sostituisci l'originale quando il nuovo file \u00e8 pronto e controllato. L'originale va nel Cestino.")
+                    : L.T("Replace the original when the new file is ready and checked. The original will be DELETED FOR GOOD: there is no Recycle Bin on that drive.", "Sostituisci l'originale quando il nuovo file \u00e8 pronto e controllato. L'originale verr\u00e0 ELIMINATO PER SEMPRE: su quel disco non c'\u00e8 il Cestino."); box.Controls.Add(Replace);
+            }
+            box.Controls.Add(total); box.Controls.Add(warning);
+            FlowLayoutPanel buttons = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 8, 0, 0) }; Button no = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = count == null ? L.T("Cancel", "Annulla") : L.T("Skip this movie", "Salta questo film"), DialogResult = DialogResult.Cancel };
             buttons.Controls.Add(ok); buttons.Controls.Add(no); box.Controls.Add(buttons); Controls.Add(box); AcceptButton = ok; CancelButton = no; Total(-1, false);
         }
         // changing: the item being ticked or cleared, whose state is still the old one
@@ -393,7 +397,7 @@ namespace MovieQualityChecker
     // Progress of a copy; the main window stays usable meanwhile
     public class TrackWindow : Form
     {
-        readonly TrackCopy copy; Thread thread; DateTime start; bool swapping; int shown = -2; DateTime since;
+        readonly TrackCopy copy; Thread thread; DateTime start; bool swapping; float shown = -2; DateTime since; static Point last; public Func<int> Waiting = () => 0;   // movies in the queue
         readonly Label step = new Label { AutoSize = true }, time = new Label { AutoSize = true }; readonly ProgressBar bar = new ProgressBar { Width = 460, Height = 18 };
         readonly Button stop = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = L.T("Cancel", "Annulla") }; readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 500 };
         bool Running { get { return thread != null && thread.IsAlive; } }
@@ -405,23 +409,32 @@ namespace MovieQualityChecker
             box.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(460, 0), UseMnemonic = false, Text = title, Margin = new Padding(3, 3, 3, 10) });
             foreach (Control c in new Control[] { step, bar, time, stop }) box.Controls.Add(c); Controls.Add(box);
             stop.Click += (s, e) => Close(); timer.Tick += (s, e) => Show(copy.Step, copy.Percent);
+            if (!last.IsEmpty) { StartPosition = FormStartPosition.Manual; Location = last; } FormClosed += (s, e) => last = Location;
             FormClosing += (s, e) => { if (!Running) { timer.Stop(); return; } e.Cancel = e.CloseReason == CloseReason.UserClosing; if (e.Cancel && Ask()) { copy.Stop(); stop.Enabled = false; } };
         }
-        bool Ask() { return !swapping && MessageBox.Show(this, L.T("Stop the copy? The original files are not touched.", "Interrompo la copia? I file originali non vengono toccati."), "Movie quality checker", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes; }
+        protected override bool ShowWithoutActivation { get { return true; } }
+        bool Ask() { return !swapping && MessageBox.Show(this, L.T("Stop the copy? The original of this movie is not touched.", "Interrompo la copia? L'originale di questo film non viene toccato.") + (Waiting() > 0 ? L.T("\nThe queue is emptied too.", "\nAnche la coda viene svuotata.") : ""), "Movie quality checker", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes; }
         // The app is closing: false = the user prefers to wait
         public bool MayClose(bool ask)
         {
             if (Running && ask && !Ask()) return false;
             if (!swapping) copy.Stop(); if (thread != null) thread.Join(swapping ? 60000 : 5000); return true;
         }
-        void Show(string text, int percent)
+        // Time left in words, without a false precision
+        public static string TimeLeft(double seconds)
+        {
+            int m = (int)Math.Round(seconds / 60); if (seconds < 60) return L.T("less than a minute", "meno di un minuto"); if (m >= 10) m = (m + 2) / 5 * 5;
+            return m < 60 ? string.Format(m == 1 ? L.T("about {0} minute", "circa {0} minuto") : L.T("about {0} minutes", "circa {0} minuti"), m) : string.Format(L.T("about {0} h {1:00} min", "circa {0} h {1:00} min"), m / 60, m % 60);
+        }
+        void Show(string text, float percent)
         {
             if (swapping) { text = L.T("Replacing the original...", "Sostituisco l'originale..."); percent = -1; }
-            step.Text = text + (percent > 0 ? "  " + percent + "%" : ""); bar.Style = percent < 0 ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous; if (percent >= 0) bar.Value = Math.Min(100, percent);
-            if (percent < shown || shown < 0) since = DateTime.Now; shown = percent; TimeSpan gone = DateTime.Now - since;
-            time.Text = L.T("Elapsed ", "Trascorsi ") + (DateTime.Now - start).ToString(@"h\:mm\:ss") + (percent >= 3 && percent < 100 && gone.TotalSeconds > 5 ? L.T(",  about ", ",  circa ") + TimeSpan.FromSeconds(gone.TotalSeconds * (100 - percent) / percent).ToString(@"h\:mm\:ss") + L.T(" left", " alla fine") : "");
-        }
-        // Runs in the background, then calls done in the window with the error or null. swap: it can no longer be cancelled
+            step.Text = text + (percent > 0 ? "  " + (int)percent + "%" : ""); bar.Style = percent < 0 ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous; if (percent >= 0) bar.Value = Math.Min(100, (int)percent);
+            if (percent < shown || shown < 0) since = DateTime.Now; shown = percent; double gone = (DateTime.Now - since).TotalSeconds;
+            string left = percent < 0 || percent >= 100 ? "" : gone > 5 && percent > 0.05 ? TimeLeft(gone * (100 - percent) / percent) : L.T("working it out...", "lo sto calcolando...");
+            Text = (percent > 0 ? (int)percent + "%  -  " : "") + "Movie quality checker"; int n = Waiting();
+            time.Text = (left == "" ? "" : L.T("Time left: ", "Tempo rimanente: ") + left + "\n") + L.T("Elapsed: ", "Trascorsi: ") + (DateTime.Now - start).ToString(@"h\:mm\:ss") + (n == 0 ? "" : "\n" + L.T("Movies in the queue: ", "Film in coda: ") + n);
+        }        // Runs in the background, then calls done in the window with the error or null. swap: it can no longer be cancelled
         public void Work(Action what, bool swap, Action<Exception> done)
         {
             swapping = swap; stop.Enabled = !swap; start = DateTime.Now; shown = -2; timer.Start(); Show(copy.Step, -1);
