@@ -435,8 +435,8 @@ function Test-Gaps {
     Check (($csv | Where-Object Movie -eq 'short.mkv').'Missing %' -match '^\d+$' -and ($csv | Where-Object Movie -eq 'stray.mkv').'Missing %' -eq '') 'CSV: missing percent'
     $rows = @(); foreach ($real in $null, '', '1920:804') { $f = New-Object MovieQualityChecker.Film; $f.FullPath = 'C:\x\a.mkv'; $f.Name = 'a "b"; c.mkv'; $f.Shape = '1920:1080'; $f.Seconds = 3723; $f.Hdr = 'HDR10'; $f.Dv = '7'; $f.El = 'FEL'; $f.Scenes = 'h4 r2 s3|r10:40'; if ($null -ne $real) { $f.Real = $real }; $t1 = New-Object MovieQualityChecker.Track; $t1.Lang = 'ita'; $t1.Codec = 'eac3'; $t1.Profile = 'Atmos'; $t1.Ch = 6; $t1.Kbps = 768; $f.Tracks = New-Object Collections.Generic.List[MovieQualityChecker.Track]; $f.Tracks.Add($t1); $rows += $f }
     $Sc::WriteCsv("$d\new.csv", [MovieQualityChecker.Film[]]$rows); $new = @(Import-Csv "$d\new.csv" -Delimiter ';' -Encoding UTF8); $n0 = $new[0]
-    $ratios = ($new | ForEach-Object { "$($_.'Aspect ratio') $($_.Format) $($_.'Black bars') $($_.'Real aspect ratio') $($_.'Real format')".Replace(',', '.') }) -join '|'; $rest = "$($n0.Duration) $($n0.HDR) $($n0.'Dolby Vision') $($n0.'Dolby Vision layer') $($n0.'Audio tracks') / $($n0.Italian) / $($n0.'Italian, channels') / $($n0.'Italian, kbps') $($n0.'Italian, quality') / $($n0.'Speaker test: height') $($n0.'Speaker test: rear height') $($n0.'Speaker test: sides') $($n0.'Speaker test: rear')"
-    Check ($n0.Movie -eq 'a "b"; c.mkv' -and $ratios -eq '1.78 16x9 ?  |1.78 16x9 no 1.78 16x9|1.78 16x9 yes 2.39 1920x804' -and $rest -eq '1:02:03 HDR10 DV 7 FEL 1 / Atmos DD+ / 5.1 ch / 768 lossy / 4  3 2') "CSV: one value per column: $ratios | $rest"
+    $ratios = ($new | ForEach-Object { "$($_.'Aspect ratio') $($_.Format) $($_.'Black bars') $($_.'Real aspect ratio') $($_.'Real format')".Replace(',', '.') }) -join '|'; $rest = "$($n0.Duration) $($n0.HDR) $($n0.'Dolby Vision') $($n0.'Dolby Vision layer') $($n0.'Audio tracks') / $($n0.Italian) / $($n0.'Italian, channels') / $($n0.'Italian, kbps') $($n0.'Italian, quality') / $($n0.'Speaker test: height') $($n0.'Speaker test: rear height') $($n0.'Speaker test: sides') $($n0.'Speaker test: rear') $($n0.'Speaker test: score')"
+    Check ($n0.Movie -eq 'a "b"; c.mkv' -and $ratios -eq '1.78 16x9 ?  |1.78 16x9 no 1.78 16x9|1.78 16x9 yes 2.39 1920x804' -and $rest -eq '1:02:03 HDR10 DV 7 FEL 1 / Atmos DD+ / 5.1 ch / 768 lossy / 4  3 2 27') "CSV: one value per column: $ratios | $rest"
 
     # cache: both new attributes survive, an index without them loads
     $f = New-Object MovieQualityChecker.Film; $f.Gaps = 'xx'; $f.Scenes = 'r2 s3|r10:40'
@@ -558,9 +558,9 @@ function Test-Scenes {
     for ($i = 1; $i -lt $sc.Count; $i++) { if ($sc[$i].Start - $sc[$i - 1].Start -lt 60) { $apart = $false } }
     Check ($r.StartsWith('s5|') -and $sc.Count -eq 5 -and $apart) "5.1: no rear, 5 scenes a minute apart: $r"
     $r = 'h4 r3 s5 nt|h1911:44 r2002:31 s310:52'
-    Check ($S::Summary($r) -eq 'Height 4  Rear 3  Sides 5' -and $S::Points($r) -eq 12 -and @($S::Scenes($r)).Count -eq 3 -and @($S::Scenes($r))[1].Start -eq 2002) 'result string read back'
+    Check ($S::Summary($r) -eq 'Height 4  Rear 3  Sides 5' -and $S::Points($r) -eq 235 -and @($S::Scenes($r)).Count -eq 3 -and @($S::Scenes($r))[1].Start -eq 2002) 'result string read back'
     $r = 'h4 b2 r3 s5|h1911:44 b1911:20 r2002:31'
-    Check ($S::Summary($r) -eq 'Height 4  Rear height 2  Rear 3  Sides 5' -and $S::Points($r) -eq 12 -and @($S::Scenes($r))[1].Zone -eq 'b') 'rear height read back, not counted twice in the points'
+    Check ($S::Summary($r) -eq 'Height 4  Rear height 2  Rear 3  Sides 5' -and $S::Points($r) -eq 148 -and @($S::Scenes($r))[1].Zone -eq 'b') 'rear height read back, not counted twice in the score'
 
     # channel k of the decoded audio is the k-th object id: LFE 3 ignored, bed 8 up, object 10 at its height, first in front and then behind
     $meta = '  - ID: 10', '    samplePos: 0', '    pos: [0, 1, 0.5]', '  - ID: 3', '    samplePos: 0', '  - ID: 8', '    samplePos: 0', '  - ID: 10', '    samplePos: 48000', '    pos: [0, -1, 1]'

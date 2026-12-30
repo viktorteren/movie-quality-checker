@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.15.0")]
+[assembly: AssemblyVersion("0.7.16.0")]
 
 namespace MovieQualityChecker
 {
@@ -659,7 +659,7 @@ namespace MovieQualityChecker
             {
                 string n = (string)e.Attribute("n") ?? ""; if (IsLang(n)) n = Scanner.Norm(n);
                 int w; if (!int.TryParse((string)e.Attribute("w"), out w) || w < 0) w = 100;
-                if (n == "prova" && w == 170) w = 285;   // width given before the rear height was added
+                if (n == "prova" && (w == 170 || w == 285)) w = 330;   // widths given before the rear height and the score were added
                 if ((BASE.Contains(n) || IsLang(n)) && c.All(x => x.Key != n)) c.Add(new KeyValuePair<string, int>(n, w));
             }
             if (c.Count == 0) return;
@@ -1183,6 +1183,7 @@ namespace MovieQualityChecker
                 track(l[1] + ", kbps", t => t.Kbps > 0 ? t.Kbps.ToString() : ""); track(l[1] + L.T(", quality", ", qualit\u00e0"), t => t.Quality);
             }
             add(L.T("Other languages", "Altre lingue"), f => f.Others);
+            add(L.T("Speaker test: score", "Prova impianto: punteggio"), f => string.IsNullOrEmpty(f.Scenes) ? "" : Speakers.Points(f.Scenes).ToString());
             foreach (char z in "hbsr") { char zone = z; add(L.T("Speaker test: ", "Prova impianto: ") + Speakers.ZoneName(zone).ToLower(), f => string.IsNullOrEmpty(f.Scenes) ? "" : Speakers.Rating(f.Scenes, zone)); }
             add(L.T("Lists", "Elenchi"), f => string.Join(" + ", Group.All.Where(g => g.Section != null && g.Match(f)).Select(g => g.Name).ToArray()));
             add(L.T("Missing %", "Manca %"), f => f.Incomplete ? Integrity.Percent(f.Gaps).ToString() : ""); add(L.T("Error", "Errore"), f => f.Err); add(L.T("Path", "Percorso"), f => f.FullPath);
@@ -1395,8 +1396,17 @@ namespace MovieQualityChecker
         public static string ZoneName(char z) { return z == 'h' ? L.T("Height", "Alto") : z == 'b' ? L.T("Rear height", "Alto dietro") : z == 'r' ? L.T("Rear", "Dietro") : L.T("Sides", "Lati"); }
         public static string Rating(string result, char zone) { return Ratings(result).Where(m => m.Groups[1].Value[0] == zone).Select(m => m.Groups[2].Value).FirstOrDefault(); }
         public static string Summary(string result) { return string.Join("  ", Ratings(result).Select(m => ZoneName(m.Groups[1].Value[0]) + " " + m.Groups[2].Value).ToArray()); }
-        public static int Points(string result) { return Ratings(result).Where(m => m.Groups[1].Value != "b").Sum(   // rear height is already part of the height, and older results do not have it
-            m => int.Parse(m.Groups[2].Value)); }
+        // Score to sort by, no fixed maximum: for each zone, how much of the movie uses it (1 to 5) times the average percent of its three best scenes; the height counts double.
+        // Rear height is left out: it is already part of the height, and older results do not have it
+        public static int Points(string result)
+        {
+            List<Scene> scenes = Scenes(result);
+            return (int)Math.Round(Ratings(result).Where(m => m.Groups[1].Value != "b").Sum(m =>
+            {
+                char zone = m.Groups[1].Value[0];
+                return (zone == 'h' ? 2 : 1) * int.Parse(m.Groups[2].Value) * scenes.Where(x => x.Zone == zone).Select(x => x.Percent).OrderByDescending(p => p).Take(3).Sum() / 3.0;
+            }));
+        }
 
         // ---- reading the sound with ffmpeg and truehdd
         public static volatile bool Cancel;
@@ -2014,7 +2024,7 @@ namespace MovieQualityChecker
             switch (id)
             {
                 case "film": c.Text = f.Name; if (f.NameLies || !string.IsNullOrEmpty(f.Gaps)) color = Color.DarkRed; break;
-                case "prova": c.Text = string.IsNullOrEmpty(f.Scenes) ? "-" : Speakers.Summary(f.Scenes); if (c.Text == "-") color = Color.Silver; break;
+                case "prova": c.Text = string.IsNullOrEmpty(f.Scenes) ? "-" : Speakers.Points(f.Scenes) + "   (" + Speakers.Summary(f.Scenes) + ")"; if (c.Text == "-") color = Color.Silver; break;
                 case "altre":
                     string others = f.Describe(f.OthersBut(shown));
                     c.Text = f.Err ?? others; if (f.Err != null) color = Color.DarkRed; else if (others.Contains("Atmos")) color = Color.RoyalBlue; break;
@@ -2270,7 +2280,7 @@ namespace MovieQualityChecker
             if (first && Cache.Columns.All(c => c.Key != "prova"))
             {
                 // next to the name, where it is seen without scrolling
-                List<KeyValuePair<string, int>> cols = Cache.Columns.ToList(); cols.Insert(cols.FindIndex(c => c.Key == "film") + 1, new KeyValuePair<string, int>("prova", 285));
+                List<KeyValuePair<string, int>> cols = Cache.Columns.ToList(); cols.Insert(cols.FindIndex(c => c.Key == "film") + 1, new KeyValuePair<string, int>("prova", 330));
                 Cache.Columns = cols.ToArray();
             }
             Cache.Save(); Rebuild();
@@ -2304,7 +2314,7 @@ namespace MovieQualityChecker
             if (key == (string)sceneList.Tag) return;
             sceneList.Tag = key; sceneList.Items.Clear();
             if (!show) return;
-            sceneHead.Text = Speakers.Summary(f.Scenes) + L.T("  (1 to 5)\nHow much the movie uses those speakers, not how good yours are.", "  (da 1 a 5)\nQuanto il film usa quei diffusori, non quanto sono buoni i tuoi.");
+            sceneHead.Text = L.T("Score ", "Punteggio ") + Speakers.Points(f.Scenes) + ":  " + Speakers.Summary(f.Scenes) + L.T("  (1 to 5)\nHow much the movie uses those speakers, not how good yours are.", "  (da 1 a 5)\nQuanto il film usa quei diffusori, non quanto sono buoni i tuoi.");
             foreach (Speakers.Scene s in Speakers.Scenes(f.Scenes))
                 sceneList.Items.Add(new ListViewItem(new string[] { TimeSpan.FromSeconds(s.Start).ToString(@"h\:mm\:ss"), Speakers.ZoneName(s.Zone), s.Percent + "%" }) { Tag = s });
             SortScenes();
