@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.13.0")]
+[assembly: AssemblyVersion("0.7.14.0")]
 
 namespace MovieQualityChecker
 {
@@ -392,12 +392,15 @@ namespace MovieQualityChecker
         public string Shape;
         // Real: same, without the black bars recorded in the picture; "" = there are none, null = not checked. Pictures wider than 2:1 have none to look for
         public string Real;
-        public bool BarsUnknown { get { return Real == null && CanLookForBars && string.IsNullOrEmpty(Gaps) && Ratio < 2; } }
-        public bool CanLookForBars { get { return !IsAudio && Err == null && Key != null && Seconds > 0 && Ratio > 0; } }
+        public bool BarsUnknown { get { return Real == null && !IsAudio && Ratio > 0 && Ratio < 2; } }
+        public bool BarsDue { get { return BarsUnknown && CanLookForBars; } }
+        public bool Incomplete { get { return !string.IsNullOrEmpty(Gaps); } }   // its missing scenes could be the taller ones
+        public bool CanLookForBars { get { return !IsAudio && !Incomplete && Err == null && Key != null && Seconds > 0 && Ratio > 0; } }
         public string BarsHelp
         {
             get
             {
+                if (BarsUnknown && Incomplete) return L.T("Not checked for black bars, so this may not be the real ratio: the file is incomplete or damaged. It can be checked when it is complete.", "Bande nere non controllate, quindi questo potrebbe non essere il formato vero: il file \u00e8 incompleto o danneggiato. Si potr\u00e0 controllare quando sar\u00e0 completo.");
                 if (BarsUnknown) return L.T("Not checked for black bars yet. Right-click on this column: \"Check the black bars now\".", "Bande nere non ancora controllate. Tasto destro su questa colonna: \"Controlla adesso le bande nere\".");
                 return string.IsNullOrEmpty(Real) ? "" : L.T("Black bars are recorded in the video: the real picture is ", "Nel video sono registrate delle bande nere: l'immagine vera \u00e8 ") + new Film { Shape = Real }.RatioLabel + ".\n"
                     + (FullPath.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ? L.T("To hide them: right-click, \"Black bars...\"", "Per nasconderle: tasto destro, \"Bande nere...\"") : L.T("They can be hidden only in MKV files.", "Si possono nascondere solo nei file MKV."));
@@ -1636,6 +1639,7 @@ namespace MovieQualityChecker
             menu.Opening += (s, e) =>
             {
                 List<Film> f = Sel(); bool free = !Busy && !moving && probe != null; trim.Enabled = free && f.Any(CanRemove); merge.Enabled = free && copying == null && f.Count == 2 && f.All(CanCopy); bars.Enabled = free && copying == null && f.Count == 1 && CanCrop(f[0]);
+                bars.Text = f.Count == 1 && f[0].Incomplete ? L.T("Black bars...  (the file is incomplete)", "Bande nere...  (il file \u00e8 incompleto)") : L.T("Black bars...  (hide or show, one MKV)", "Bande nere...  (nascondi o mostra, un MKV)");
                 trim.Text = copying == null ? L.T("Remove audio tracks...  (one or more MKV)", "Togli tracce audio...  (uno o pi\u00f9 MKV)") : L.T("Remove audio tracks...  (add to the queue)", "Togli tracce audio...  (metti in coda)");
             };
             menu.Items.Add(L.T("Move selected to...", "Sposta selezionati in..."), null, (s, e) => MoveSelected());
@@ -2565,7 +2569,7 @@ namespace MovieQualityChecker
         void NextBars()
         {
             string asked = barsAsked.FirstOrDefault(); if (!CheckBars || barsThread != null || copying != null || Analysing || asked == null && (!Cache.FindBars || DateTime.UtcNow < barsNext)) return;
-            Film f = films.FirstOrDefault(x => asked == null ? x.BarsUnknown && Os.OnSsd(x.FullPath) && !barsFailed.Contains(x.Key) : x.FullPath == asked && x.CanLookForBars); if (f == null) { barsAsked.Remove(asked); return; }
+            Film f = films.FirstOrDefault(x => asked == null ? x.BarsDue && Os.OnSsd(x.FullPath) && !barsFailed.Contains(x.Key) : x.FullPath == asked && x.CanLookForBars); if (f == null) { barsAsked.Remove(asked); return; }
             if (barsTool == null) barsTool = Tools.Find("ffmpeg", AppDomain.CurrentDomain.BaseDirectory) ?? ""; if (barsTool == "") return;
             Film q = f.Copy(); TrackCopy copy = barsCopy = new TrackCopy(barsTool, probe) { Gentle = asked == null || barsAsked.Count > 1 }; bool late = false; string real = null, why = null;
             barsNow = q.FullPath; ShowShape(q.FullPath);
@@ -2606,7 +2610,7 @@ namespace MovieQualityChecker
         // Bottom right: what the check is doing and how much is left
         void ShowBars()
         {
-            int left = !CheckBars || barsTool == "" ? 0 : films.Count(f => f.FullPath != barsNow && (barsAsked.Contains(f.FullPath) || Cache.FindBars && f.BarsUnknown && Os.OnSsd(f.FullPath) && !barsFailed.Contains(f.Key)));
+            int left = !CheckBars || barsTool == "" ? 0 : films.Count(f => f.FullPath != barsNow && (barsAsked.Contains(f.FullPath) || Cache.FindBars && f.BarsDue && Os.OnSsd(f.FullPath) && !barsFailed.Contains(f.Key)));
             TrackCopy copy = barsCopy; string name = barsNow == null ? "" : Path.GetFileName(barsNow.TrimEnd('\\', '/')); if (name.Length > 40) name = name.Substring(0, 40) + "...";
             lblBars.Text = copy != null ? L.T("Looking for black bars: ", "Cerco le bande nere: ") + name + "  " + (int)Math.Max(0, copy.Percent) + "%" + (left > 0 ? L.T("  (then ", "  (poi altri ") + left + L.T(" more)", ")") : "") : left > 0 ? L.T("Black bars: waiting, movies left: ", "Bande nere: in attesa, film rimasti: ") + left : "";
         }
@@ -2911,7 +2915,7 @@ namespace MovieQualityChecker
             });
         }
 
-        bool CanCrop(Film f) { return CanCopy(f) && !Trimming(f) && !leaving.Contains(f.FullPath); }
+        bool CanCrop(Film f) { return CanCopy(f) && !f.Incomplete && !Trimming(f) && !leaving.Contains(f.FullPath); }
         // Hides the black bars recorded in the picture, or shows them again: only the header of the file changes
         void BlackBars()
         {
