@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.21.0")]
+[assembly: AssemblyVersion("0.7.22.0")]
 
 namespace MovieQualityChecker
 {
@@ -419,7 +419,8 @@ namespace MovieQualityChecker
             {
                 if (BarsUnknown && Incomplete) return L.T("Not checked for black bars, so this may not be the real ratio: the file is incomplete or damaged. It can be checked when it is complete.", "Bande nere non controllate, quindi questo potrebbe non essere il formato vero: il file \u00e8 incompleto o danneggiato. Si potr\u00e0 controllare quando sar\u00e0 completo.");
                 if (BarsUnknown) return L.T("Not checked for black bars yet. Right-click on this column: \"Check the black bars now\".", "Bande nere non ancora controllate. Tasto destro su questa colonna: \"Controlla adesso le bande nere\".");
-                return (Changes == "" ? "" : L.T("The format changes during the movie: most of it is the first ratio, some scenes are\ntaller, up to the second (IMAX versions, for example).", "Il formato cambia durante il film: quasi tutto \u00e8 nel primo formato, alcune scene sono\npi\u00f9 alte, fino al secondo (per esempio nelle versioni IMAX).") + (string.IsNullOrEmpty(Real) ? "" : "\n")) + (string.IsNullOrEmpty(Real) ? "" : L.T("Black bars are recorded in the video: the real picture is ", "Nel video sono registrate delle bande nere: l'immagine vera \u00e8 ") + new Film { Shape = Real }.RatioLabel + ".\n"
+                if (Changes != "") return string.Format(L.T("The picture inside changes format: most of the movie is {0}, some scenes are taller, up to {1}.\nSo the black bars cannot be cut away: the taller scenes would lose a part.", "L'immagine all'interno cambia formato: quasi tutto il film \u00e8 {0}, alcune scene sono pi\u00f9 alte, fino a {1}.\nPer questo le bande nere non si possono tagliare: le scene pi\u00f9 alte perderebbero una parte."), Changes.Split(' ')[0], Changes.Split(' ').Last());
+                return (string.IsNullOrEmpty(Real) ? "" : L.T("Black bars are recorded in the video: the real picture is ", "Nel video sono registrate delle bande nere: l'immagine vera \u00e8 ") + new Film { Shape = Real }.RatioLabel + ".\n"
                     + (FullPath.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ? L.T("To hide them: right-click, \"Black bars...\"", "Per nasconderle: tasto destro, \"Bande nere...\"") : L.T("They can be hidden only in MKV files.", "Si possono nascondere solo nei file MKV.")));
             }
         }
@@ -1185,7 +1186,7 @@ namespace MovieQualityChecker
             Action<string, Func<Film, string>> add = (title, value) => columns.Add(new KeyValuePair<string, Func<Film, string>>(title, value));
             Action<string, Func<Film, string>> video = (title, value) => add(title, f => f.IsAudio || f.Err != null ? "" : value(f));
             Func<double, string> number = n => n > 0 ? n.ToString("0.00") : ""; Func<string, string> size = s => s == null ? "" : new Film { Shape = s }.RatioLabel.Split('(').Last().TrimEnd(')').Replace(':', 'x');
-            Func<Film, string> real = f => f.BarsUnknown ? null : string.IsNullOrEmpty(f.Real) ? f.Shape : f.Real;   // null: black bars not checked
+            Func<Film, string> real = f => f.BarsUnknown ? null : string.IsNullOrEmpty(f.Real) || f.Changes != "" ? f.Shape : f.Real;   // null: black bars not checked. A changing format cannot be cut: it stays as the file is
             add(L.T("Movie", "Film"), f => f.Name); add(L.T("Type", "Tipo"), f => f.Kind); add("GB", f => (f.Size / 1073741824.0).ToString("0.0"));
             add(L.T("Duration", "Durata"), f => f.Seconds > 0 ? TimeSpan.FromSeconds(f.Seconds).ToString(@"h\:mm\:ss") : "");
             video("Video Mbps", f => f.Video > 0 ? (f.Video / 1000.0).ToString("0.0") : ""); video("HDR", f => f.Hdr);
@@ -2135,7 +2136,7 @@ namespace MovieQualityChecker
                 case "hdr": return f.HdrRank * 10000000L + f.Video;   // format and Dolby Vision profile first, then bitrate
                 case "tracce": return f.Tracks.Count;
                 case "durata": return f.Seconds;
-                case "aspetto": return Math.Round(f.Ratio, 2) * 1000 + Math.Round(new Film { Shape = f.Real }.Ratio, 2) + (string.IsNullOrEmpty(f.Mostly) ? 0 : 10);   // as shown: movies with bars next to each other, then those that change format, then by name
+                case "aspetto": return Math.Round(f.Ratio, 2) * 1000 + (f.Changes != "" ? 10 + Math.Round(new Film { Shape = f.Mostly }.Ratio, 2) : Math.Round(new Film { Shape = f.Real }.Ratio, 2));   // as shown: movies with bars next to each other, then those that change format, then by name
                 case "dim": return f.Size;
                 case "tipo": return Array.IndexOf(KINDS, f.Kind) * 10000000L + f.Video;   // best type first, then bitrate
                 case "cartella": return f.Dir.ToLowerInvariant();
@@ -2166,7 +2167,7 @@ namespace MovieQualityChecker
                 case "tracce": c.Text = f.Tracks.Count == 0 ? "-" : f.Tracks.Count.ToString(); break;   // all of them, commentary too: it takes space
                 case "durata": c.Text = f.Seconds > 0 ? TimeSpan.FromSeconds(f.Seconds).ToString(@"h\:mm\:ss") : "-"; break;
                 case "aspetto":
-                    bool bars = !string.IsNullOrEmpty(f.Real); c.Text = f.Changes != "" ? f.Changes + L.T("  variable", "  variabile") + (f.FullPath == barsNow ? "  ..." : "") : f.RatioLabel + (f.FullPath == barsNow ? "  ..." : bars ? "  \u2192  " + new Film { Shape = f.Real }.Ratio.ToString("0.00") : f.BarsUnknown ? "  ?" : ""); if (f.Imax != "") c.Text += (f.Changes != "" ? ", " : "  ") + f.Imax; if (bars) color = Color.Chocolate; break;
+                    bool bars = !string.IsNullOrEmpty(f.Real) && f.Changes == ""; c.Text = f.RatioLabel + (f.FullPath == barsNow ? "  ..." : f.Changes != "" ? L.T("  variable ", "  variabile ") + f.Changes : bars ? "  \u2192  " + new Film { Shape = f.Real }.Ratio.ToString("0.00") : f.BarsUnknown ? "  ?" : ""); if (f.Imax != "") c.Text += (f.Changes != "" ? ", " : "  ") + f.Imax; if (bars) color = Color.Chocolate; break;
                 case "dim": c.Text = Fmt(f.Size); break;
                 case "cartella": c.Text = Rel(f.Dir); break;
                 case "tipo": c.Text = f.Kind; color = f.Kind == "Blu-ray" ? Color.RoyalBlue : f.Kind == "Remux" ? Color.SeaGreen : f.Kind == "File" || f.Kind == "-" ? Color.Gray : lv.ForeColor; break;
@@ -2182,7 +2183,7 @@ namespace MovieQualityChecker
         }
 
         // Extra width on screen only, never saved: without language columns the others get wider
-        int Extra(string id) { return (id == "altre" ? L.It ? 25 : 45 : id == "aspetto" ? 85 : 0) + (langCols ? 0 : id == "film" ? 140 : id == "altre" ? 60 : id == "cartella" ? 260 : 0); }   // the title of "altre" and the mark of the black bars are wider than the saved width
+        int Extra(string id) { return (id == "altre" ? L.It ? 25 : 45 : id == "aspetto" ? 130 : 0) + (langCols ? 0 : id == "film" ? 140 : id == "altre" ? 60 : id == "cartella" ? 260 : 0); }   // the title of "altre" and the mark of the black bars are wider than the saved width
 
         // Columns to show now: the saved layout minus the ones this list does not need
         void ShowColumns()
