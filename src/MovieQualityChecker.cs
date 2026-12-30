@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.11.0")]
+[assembly: AssemblyVersion("0.7.12.0")]
 
 namespace MovieQualityChecker
 {
@@ -34,6 +34,21 @@ namespace MovieQualityChecker
         public static readonly bool Win = Path.DirectorySeparatorChar == '\\';
         public static readonly char Sep = Path.DirectorySeparatorChar;
         public static readonly string S = Sep.ToString();
+        [StructLayout(LayoutKind.Sequential)] struct DriveQuestion { public int Property, Kind, More; }
+        [StructLayout(LayoutKind.Sequential)] struct DriveAnswer { public int Version, Size, Seeks; }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name, uint access, int share, IntPtr security, int create, int flags, IntPtr template);
+        [DllImport("kernel32.dll")] static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle h, uint code, ref DriveQuestion q, int qSize, out DriveAnswer a, int aSize, out int got, IntPtr overlapped);
+        // Is the file on an SSD? Hard disks, NAS and drives that do not answer: no. Those slow down everything when two programs read at once
+        public static readonly Dictionary<string, bool> Drives = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);   // already asked; the tests change it
+        public static bool OnSsd(string path)
+        {
+            string root = Win ? Path.GetPathRoot(path) ?? "" : ""; bool ssd; if (root.Length != 3 || root[1] != ':') return false;
+            if (Drives.TryGetValue(root, out ssd)) return ssd;
+            DriveQuestion q = new DriveQuestion { Property = 7 }; DriveAnswer a; int got;   // 7: does it lose time moving between two points?
+            using (Microsoft.Win32.SafeHandles.SafeFileHandle h = CreateFile(@"\\.\" + root.Substring(0, 2), 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                ssd = !h.IsInvalid && DeviceIoControl(h, 0x2D1400, ref q, 12, out a, 12, out got, IntPtr.Zero) && got == 12 && (a.Seeks & 0xFF) == 0;
+            return Drives[root] = ssd;
+        }
         [DllImport("ntdll.dll")] static extern int NtSetInformationProcess(IntPtr p, int what, ref int value, int size);
         // Work nobody is waiting for: the other programs come first, for the processor and for the disk (33 = disk priority, 0 = lowest; a NAS ignores it)
         public static bool Background(Process p)
@@ -377,12 +392,13 @@ namespace MovieQualityChecker
         public string Shape;
         // Real: same, without the black bars recorded in the picture; "" = there are none, null = not checked. Pictures wider than 2:1 have none to look for
         public string Real;
-        public bool BarsUnknown { get { return Real == null && !IsAudio && Err == null && string.IsNullOrEmpty(Gaps) && Key != null && Seconds > 0 && Ratio > 0 && Ratio < 2; } }
+        public bool BarsUnknown { get { return Real == null && CanLookForBars && string.IsNullOrEmpty(Gaps) && Ratio < 2; } }
+        public bool CanLookForBars { get { return !IsAudio && Err == null && Key != null && Seconds > 0 && Ratio > 0; } }
         public string BarsHelp
         {
             get
             {
-                if (BarsUnknown) return L.T("Not checked for black bars yet: the app does it by itself, one movie at a time (if turned on in Options).", "Bande nere non ancora controllate: l'app lo fa da sola, un film alla volta (se attivo in Opzioni).");
+                if (BarsUnknown) return L.T("Not checked for black bars yet. Right-click on this column: \"Check the black bars now\".", "Bande nere non ancora controllate. Tasto destro su questa colonna: \"Controlla adesso le bande nere\".");
                 return string.IsNullOrEmpty(Real) ? "" : L.T("Black bars are recorded in the video: the real picture is ", "Nel video sono registrate delle bande nere: l'immagine vera \u00e8 ") + new Film { Shape = Real }.RatioLabel + ".\n"
                     + (FullPath.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ? L.T("To hide them: right-click, \"Black bars...\"", "Per nasconderle: tasto destro, \"Bande nere...\"") : L.T("They can be hidden only in MKV files.", "Si possono nascondere solo nei file MKV."));
             }
@@ -1564,7 +1580,8 @@ namespace MovieQualityChecker
             lblStatus.Dock = DockStyle.Fill; lblStatus.UseMnemonic = false; lblStatus.TextAlign = ContentAlignment.MiddleLeft; lblStatus.AutoEllipsis = true;
             lblStatus.Text = L.T("Drag folders or files here to add them to the index, or choose a folder and press Scan.", "Trascina qui cartelle o file per aggiungerli all'indice, oppure scegli una cartella e premi Analizza.");
             prog.Dock = DockStyle.Right; prog.Width = 220; prog.Visible = false;
-            statusBar.Controls.Add(lblStatus); statusBar.Controls.Add(prog);
+            lblBars.Dock = DockStyle.Right; lblBars.AutoSize = true; lblBars.UseMnemonic = false; lblBars.Padding = new Padding(8, 5, 8, 0); lblBars.ForeColor = Color.Chocolate;
+            statusBar.Controls.Add(lblStatus); statusBar.Controls.Add(lblBars); statusBar.Controls.Add(prog);
 
             tree.Dock = DockStyle.Fill; tree.Font = new Font("Segoe UI", 10f); tree.HideSelection = false; tree.ShowLines = false; tree.ShowRootLines = false; tree.ShowPlusMinus = false; tree.ItemHeight = 26;
             tree.BeforeCollapse += (s, e) => e.Cancel = true;
@@ -1626,8 +1643,10 @@ namespace MovieQualityChecker
             menu.Opening += (s, e) => erase.Enabled = !Busy && !moving && lv.SelectedItems.Count > 0;
             menu.Items.Add(L.T("Select all  (Ctrl+A)", "Seleziona tutto  (Ctrl+A)"), null, (s, e) => SelectAll());
             ToolStripItem drop = menu.Items.Add(L.T("Remove from the index  (only files added one by one)", "Togli dall'indice  (solo file aggiunti singolarmente)"), null, (s, e) => ForgetFiles());
-            ToolStripItem again = menu.Items.Add(L.T("Read the data again  (measures missing audio bitrates)", "Rileggi i dati  (misura i bitrate audio mancanti)"), null, (s, e) => ReadAgain());
+            ToolStripItem again = menu.Items.Add(L.T("Read the data again  (also missing audio bitrates and black bars)", "Rileggi i dati  (anche bitrate audio mancanti e bande nere)"), null, (s, e) => ReadAgain());
             menu.Items.Remove(again); menu.Items.Insert(2, again);
+            ToolStripItem look = new ToolStripMenuItem(L.T("Check the black bars now", "Controlla adesso le bande nere"), null, (s, e) => AskBars()); menu.Items.Insert(0, look);
+            menu.Opening += (s, e) => { look.Visible = Over("aspetto", lv.PointToClient(Cursor.Position).X); look.Enabled = probe != null && Sel().Any(f => f.CanLookForBars); };   // only with a right-click on that column
             ToolStripItem scenes = menu.Items.Add(L.T("Find scenes to test the speakers", "Trova le scene per provare l'impianto"), null, (s, e) => FindScenes());
             menu.Items.Remove(scenes); menu.Items.Insert(3, scenes);
             menu.Opening += (s, e) => { scenes.Enabled = !Busy && probe != null && Sel().Any(f => CanAnalyse(f) && !Queued(f)); scenes.Text = analysis == null ? L.T("Find scenes to test the speakers", "Trova le scene per provare l'impianto") : L.T("Find scenes to test the speakers  (add to the queue)", "Trova le scene per provare l'impianto  (metti in coda)"); };
@@ -1724,7 +1743,7 @@ namespace MovieQualityChecker
             for (int i = 0; i < codes.Length; i++) { string code = codes[i]; language.DropDownItems.Add(new ToolStripMenuItem(names[i], null, (s, e) => ChangeLanguage(code)) { Checked = Cache.Lang == code }); }
             ToolStripMenuItem suggest = new ToolStripMenuItem(L.T("Suggest a player for Atmos and DTS:X", "Consiglia un lettore per Atmos e DTS:X")) { CheckOnClick = true };
             suggest.Click += (s, e) => { Cache.Advice = suggest.Checked; Cache.Save(); };
-            ToolStripMenuItem findBars = new ToolStripMenuItem(L.T("Look for black bars by itself  (reads a little of each movie, once)", "Cerca da sola le bande nere  (legge un po' di ogni film, una volta)")) { CheckOnClick = true };
+            ToolStripMenuItem findBars = new ToolStripMenuItem(L.T("Look for black bars by itself  (only on SSDs, not on hard disks and NAS)", "Cerca da sola le bande nere  (solo sugli SSD, non su HDD e NAS)")) { CheckOnClick = true };
             findBars.Click += (s, e) => { Cache.FindBars = findBars.Checked; Cache.Save(); if (!findBars.Checked) StopBars(); };
             ToolStripMenuItem shownColumns = new ToolStripMenuItem(L.T("Columns", "Colonne"));
             ToolStripMenuItem order = new ToolStripMenuItem(L.T("Order of the audio tracks", "Ordine delle tracce audio"));
@@ -1983,7 +2002,7 @@ namespace MovieQualityChecker
                 case "tracce": c.Text = f.Tracks.Count == 0 ? "-" : f.Tracks.Count.ToString(); break;   // all of them, commentary too: it takes space
                 case "durata": c.Text = f.Seconds > 0 ? TimeSpan.FromSeconds(f.Seconds).ToString(@"h\:mm\:ss") : "-"; break;
                 case "aspetto":
-                    bool bars = !string.IsNullOrEmpty(f.Real); c.Text = f.RatioLabel + (bars ? "  \u2192  " + new Film { Shape = f.Real }.Ratio.ToString("0.00") : f.BarsUnknown ? "  ?" : ""); if (bars) color = Color.Chocolate; break;
+                    bool bars = !string.IsNullOrEmpty(f.Real); c.Text = f.RatioLabel + (f.FullPath == barsNow ? "  ..." : bars ? "  \u2192  " + new Film { Shape = f.Real }.Ratio.ToString("0.00") : f.BarsUnknown ? "  ?" : ""); if (bars) color = Color.Chocolate; break;
                 case "dim": c.Text = Fmt(f.Size); break;
                 case "cartella": c.Text = Rel(f.Dir); break;
                 case "tipo": c.Text = f.Kind; color = f.Kind == "Blu-ray" ? Color.RoyalBlue : f.Kind == "Remux" ? Color.SeaGreen : f.Kind == "File" || f.Kind == "-" ? Color.Gray : lv.ForeColor; break;
@@ -2380,6 +2399,7 @@ namespace MovieQualityChecker
 
         void WatchTick()
         {
+            ShowBars();
             if (moves.Count > 0 && !relocating && !moving && !Busy) { Relocate(); return; }
             if (probe == null || worker != null || moving || dragOut || menu.Visible || dirMenu.Visible || (Visible && !CanFocus)) return;   // the list must not change under your hands
             DateTime now = DateTime.UtcNow; List<string> due;
@@ -2389,7 +2409,7 @@ namespace MovieQualityChecker
             lock (dirty) { due = dirty.Where(d => d.Value <= now).Select(d => d.Key).ToList(); foreach (string p in due) dirty.Remove(p); }
             due = due.Where(p => Cache.Covering(p) != null || Cache.Roots.Any(r => Cache.Under(r, p)) || films.Any(f => Cache.Under(f.FullPath, p))).ToList();
             due = due.Where(p => !due.Any(o => o.Length < p.Length && Cache.Under(p, o))).ToList();
-            if (due.Count == 0) { if (!playing) NextBars(); return; }
+            if (due.Count == 0) { if (!playing || barsAsked.Count > 0) NextBars(); return; }
             delta = due.ToArray(); missingBefore = string.Join("|", Scanner.Missing.ToArray());
             quiet = true; started = DateTime.Now; Launch(delta, playing ? 1 : 3, null, false, true);
         }
@@ -2446,9 +2466,24 @@ namespace MovieQualityChecker
         }
 
         // Right click: reads the chosen files again even if already in memory
+        // Black bars of the selected movies, before all the others
+        void AskBars()
+        {
+            foreach (Film f in Sel().Where(f => !f.IsAudio)) { barsFailed.Remove(f.Key ?? ""); if (!barsAsked.Contains(f.FullPath)) barsAsked.Add(f.FullPath); }
+            TrackCopy other = barsCopy; if (other != null && !barsAsked.Contains(barsNow)) other.Stop();   // it goes back in line
+            ShowBars();
+        }
+        // Is this point of the list on that column, or on its header?
+        bool Over(string column, int x)
+        {
+            if (lv.Items.Count == 0 || !lv.Columns.ContainsKey(column)) return false;
+            ColumnHeader c = lv.Columns[column]; int left = lv.Items[0].Bounds.Left + lv.Columns.Cast<ColumnHeader>().Where(h => h.DisplayIndex < c.DisplayIndex).Sum(h => h.Width);   // Items[0]: how far the list is scrolled sideways
+            return x >= left && x < left + c.Width;
+        }
         void ReadAgain()
         {
             string[] p = Sel().Select(f => f.FullPath).Where(x => File.Exists(x) || Directory.Exists(x)).ToArray();
+            if (p.Length > 0 && !Busy && probe != null) AskBars();
             if (p.Length > 0) AddToIndex(p, null, true); else lblStatus.Text = L.T("File not reachable: the previous data stays.", "File non raggiungibile: restano i dati di prima.");
         }
 
@@ -2524,32 +2559,57 @@ namespace MovieQualityChecker
             bool playing = Scanner.Playing;   // with a movie open reads one file at a time, so it does not steal bandwidth
             Launch(Cache.Roots.ToArray(), playing ? 1 : 6, l => { if (films.Count == 0) { films = l.Where(f => f.Tracks.Count > 0).ToList(); Rebuild(); Remember(); } });
         }
-        // Black bars recorded in the video: looked for once in each movie, one at a time, when nothing else is running
+        // Black bars recorded in the video: looked for once in each movie, one at a time, when nothing else is running. By itself only on SSDs, elsewhere on request
         public static bool CheckBars = true;   // the tests change it
         Thread barsThread; TrackCopy barsCopy; string barsTool; readonly HashSet<string> barsFailed = new HashSet<string>();   // tried again when the app is reopened
         void NextBars()
         {
-            if (!CheckBars || !Cache.FindBars || DateTime.UtcNow < barsNext || barsThread != null || copying != null || Analysing) return;
-            Film f = films.FirstOrDefault(x => x.BarsUnknown && !barsFailed.Contains(x.Key)); if (f == null) return;
+            string asked = barsAsked.FirstOrDefault(); if (!CheckBars || barsThread != null || copying != null || Analysing || asked == null && (!Cache.FindBars || DateTime.UtcNow < barsNext)) return;
+            Film f = films.FirstOrDefault(x => asked == null ? x.BarsUnknown && Os.OnSsd(x.FullPath) && !barsFailed.Contains(x.Key) : x.FullPath == asked && x.CanLookForBars); if (f == null) { barsAsked.Remove(asked); return; }
             if (barsTool == null) barsTool = Tools.Find("ffmpeg", AppDomain.CurrentDomain.BaseDirectory) ?? ""; if (barsTool == "") return;
-            Film q = f.Copy(); TrackCopy copy = barsCopy = new TrackCopy(barsTool, probe) { Gentle = true }; bool late = false; string real = null;
+            Film q = f.Copy(); TrackCopy copy = barsCopy = new TrackCopy(barsTool, probe) { Gentle = asked == null || barsAsked.Count > 1 }; bool late = false; string real = null, why = null;
+            barsNow = q.FullPath; ShowShape(q.FullPath);
             barsThread = new Thread(() =>
             {
-                try { using (new System.Threading.Timer(x => { late = true; copy.Stop(); }, null, 300000, Timeout.Infinite)) real = copy.Real(q); } catch (OperationCanceledException) { } catch { late = true; }
-                try { BeginInvoke(new Action(() => { barsThread = null; barsCopy = null; barsNext = DateTime.UtcNow.AddSeconds(15); if (real != null) SetReal(q.Key, real); else if (late) barsFailed.Add(q.Key); })); } catch { }
+                try { using (new System.Threading.Timer(x => { late = true; copy.Stop(); }, null, 300000, Timeout.Infinite)) real = copy.Real(q); } catch (OperationCanceledException) { } catch (Exception ex) { late = true; why = ex.Message; }
+                try
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        barsThread = null; barsCopy = null; barsNow = null; barsNext = DateTime.UtcNow.AddSeconds(15);
+                        if (real != null) SetReal(q.Key, real); else if (late) barsFailed.Add(q.Key);
+                        ShowShape(q.FullPath); if (real == null && !late) return;   // stopped: it stays in line
+                        if (barsAsked.Remove(q.FullPath)) lblStatus.Text = q.Name + ": " + (real == null ? L.T("black bars not checked. ", "bande nere non controllate. ") + (why ?? L.T("Reading too slow", "Lettura troppo lenta")) : real == "" ? L.T("no black bars to hide", "nessuna banda nera da nascondere") : L.T("black bars, the real ratio is ", "bande nere, il formato vero \u00e8 ") + new Film { Shape = real }.RatioLabel);
+                        ShowBars();
+                    }));
+                }
+                catch { }
             }) { IsBackground = true };
-            barsThread.Start();
+            barsThread.Start(); ShowBars();
         }
         // Before a file is moved, changed or deleted: ffmpeg would keep it in use
         void StopBars() { TrackCopy c = barsCopy; Thread t = barsThread; if (c == null) return; c.Stop(); if (t != null) t.Join(3000); }
         void SetReal(string key, string real)
         {
             Film known = Cache.Get(key); if (known != null) { known.Real = real; Cache.Put(key, known); if (++barsDone % 10 == 0) Cache.Save(); }
-            foreach (Film f in films.Where(f => f.Key == key)) f.Real = real;
+            foreach (Film f in films.Where(f => f.Key == key).ToList()) { f.Real = real; ShowShape(f.FullPath); }
+        }
+        // Draws again one cell of the Aspect ratio column
+        void ShowShape(string path)
+        {
             int at = lv.Columns.ContainsKey("aspetto") ? lv.Columns["aspetto"].Index : -1; if (at < 0) return;
-            HashSet<string> shown = ShownLangs(); foreach (ListViewItem i in lv.Items) { Film f = (Film)i.Tag; if (f.Key == key && at < i.SubItems.Count) i.SubItems[at] = Cell(f, "aspetto", shown); }
+            HashSet<string> shown = ShownLangs(); foreach (ListViewItem i in lv.Items) { Film f = (Film)i.Tag; if (f.FullPath == path && at < i.SubItems.Count) i.SubItems[at] = Cell(f, "aspetto", shown); }
         }
         int barsDone; DateTime barsNext;   // a pause between two movies
+        string barsNow; readonly List<string> barsAsked = new List<string>();   // paths: the movie being checked, and those asked with "Read the data again", which come first
+        readonly Label lblBars = new Label();
+        // Bottom right: what the check is doing and how much is left
+        void ShowBars()
+        {
+            int left = !CheckBars || barsTool == "" ? 0 : films.Count(f => f.FullPath != barsNow && (barsAsked.Contains(f.FullPath) || Cache.FindBars && f.BarsUnknown && Os.OnSsd(f.FullPath) && !barsFailed.Contains(f.Key)));
+            TrackCopy copy = barsCopy; string name = barsNow == null ? "" : Path.GetFileName(barsNow.TrimEnd('\\', '/')); if (name.Length > 40) name = name.Substring(0, 40) + "...";
+            lblBars.Text = copy != null ? L.T("Looking for black bars: ", "Cerco le bande nere: ") + name + "  " + (int)Math.Max(0, copy.Percent) + "%" + (left > 0 ? L.T("  (then ", "  (poi altri ") + left + L.T(" more)", ")") : "") : left > 0 ? L.T("Black bars: waiting, movies left: ", "Bande nere: in attesa, film rimasti: ") + left : "";
+        }
 
         void StopQuiet()
         {
