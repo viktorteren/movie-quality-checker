@@ -509,12 +509,15 @@ function Test-Tracks {
     ffmpeg -v error -y -f lavfi -i testsrc2=size=320x136:rate=10 -f lavfi -i sine -vf pad=320:180:0:22 -g 5 -t 20 -map 0 -map 1 -map 1 -c:v mpeg4 -c:a ac3 "$d\wide.mkv"
     ffmpeg -v error -y -i "$d\wide.mkv" -vf "drawbox=color=white:t=fill:enable='between(t,8,12)'" -g 5 -c:v mpeg4 -c:a copy "$d\imax.mkv"; ffmpeg -v error -y -i "$d\wide.mkv" -map 0:v -map 0:a:0 -c copy -aspect 4:3 "$d\dvd.mkv"
     $n1 = $n2 = 0; $cut = $copy.Measure("$d\wide.mkv", 320, 180, 20, [ref]$n1); $none = $copy.Measure("$d\imax.mkv", 320, 180, 20, [ref]$n2)
-    Check ("$cut|$none|$n1 $n2" -eq '0 22 0 22|0 0 0 0|8 4') "black bars: found, and not when a scene fills the picture: $cut | $none | $n1 $n2"
+    Check ("$cut|$none|$n1 $n2" -eq '0 22 0 22|0 0 0 0|8 5') "black bars: found, and not when a scene fills the picture: $cut | $none | $n1 $n2"
     $real = { param($f) $fw = $fh = 0; $copy.Real([MovieQualityChecker.TrackCopy]::Read("$d\$f", $pr, [ref]$fw, [ref]$fh)) }; $marks = @('wide.mkv', 'imax.mkv' | ForEach-Object { & $real $_ })
     $wide = Get-Item "$d\wide.mkv"; $wide.LastWriteTimeUtc = '2024-01-02'; $size = $wide.Length; $sound = & $streams $wide.FullName; $seen = @(& $look $wide.FullName)
     $Bar::Set($wide.FullName, $cut); $seen += & $look $wide.FullName; $hidden = "$($Bar::Get($wide.FullName))"; $same = (& $streams $wide.FullName) -eq $sound; $fewer = $copy.Trim($wide.FullName, (Keep @(0)), "$d\fewer.mkv"); $kept = "$($Bar::Get($fewer)) $(& $look $fewer)"
     $Bar::Set($wide.FullName, [int[]](0, 0, 0, 0)); $seen += & $look $wide.FullName; $wide.Refresh()
     Check (($seen -join '|') -eq '320:180|320:136|320:180' -and $hidden -eq '0 22 0 22 320 180' -and $same -and (& $streams $wide.FullName) -eq $sound -and $wide.Length -eq $size -and $wide.LastWriteTimeUtc.Year -eq 2024) "black bars: hidden and shown again, same streams, size and date: $($seen -join ' | ')"
+    # 25 minutes at 2.35 with a full logo at the start and one taller scene of 35 seconds
+    ffmpeg -v error -y -f lavfi -i testsrc2=size=320x136:rate=2 -vf "pad=320:180:0:22,drawbox=y=10:h=160:color=gray:t=fill:enable='between(t,700,735)',drawbox=color=white:t=fill:enable='lt(t,20)'" -g 4 -t 1500 -c:v mpeg4 "$d\tall.mkv"; $n4 = 0; $tall = $copy.Measure("$d\tall.mkv", 320, 180, 1500, [ref]$n4); $main = "$($copy.Main)"; $n5 = 0; [void]$copy.Measure("$d\wide.mkv", 320, 180, 20, [ref]$n5)
+    Check ("$tall|$main" -eq '0 10 0 10|0 22 0 22' -and $null -eq $copy.Main) "black bars: a movie that changes format is cut at its tallest scene: $tall | mostly $main | $n4 points"
     $low = Start-Process ping -ArgumentList '-n 5 127.0.0.1' -WindowStyle Hidden -PassThru; Check ([MovieQualityChecker.Os]::Background($low) -and $low.PriorityClass -eq 'Idle') "black bars: the check of the list has the lowest priority"
     ffmpeg -v error -y -f lavfi -i testsrc2=size=640x360:rate=25 -t 8 -c:v rawvideo -pix_fmt yuv420p "$d\heavy.mkv"; $far = [MovieQualityChecker.TrackCopy]::Far; [MovieQualityChecker.TrackCopy]::Far = 1MB; $n3 = 0
     try { $long = Refused { $copy.Errors("-v info -nostdin -re -i `"$d\heavy.mkv`" -f null -") } } finally { [MovieQualityChecker.TrackCopy]::Far = $far }; Check $long "black bars: a file that would be read whole is given up"

@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.12.0")]
+[assembly: AssemblyVersion("0.7.13.0")]
 
 namespace MovieQualityChecker
 {
@@ -2916,7 +2916,7 @@ namespace MovieQualityChecker
         void BlackBars()
         {
             List<Film> s = Sel(); if (s.Count != 1 || Busy || moving || probe == null || copying != null || !CanCrop(s[0])) return; string ffmpeg = CopyTool(); if (ffmpeg == null) return;
-            string path = s[0].FullPath, name = s[0].Name, key = s[0].Key, whole = s[0].Shape, shape = null; double seconds = s[0].Seconds; TrackCopy copy = new TrackCopy(ffmpeg, probe); int[] now = null, cut = null; int points = 0;
+            string path = s[0].FullPath, name = s[0].Name, key = s[0].Key, whole = s[0].Shape, shape = null; double seconds = s[0].Seconds; TrackCopy copy = new TrackCopy(ffmpeg, probe) { Gentle = true }; int[] now = null, cut = null; int points = 0;
             TrackWindow window = Copying(copy, name); window.Quick = true;
             window.Work(() => { now = Bars.Get(path); if (!Bars.Any(now)) cut = copy.Measure(path, now[4], now[5], seconds, out points); }, false, error =>
             {
@@ -2925,8 +2925,10 @@ namespace MovieQualityChecker
                 if (cut != null) SetReal(key, Bars.Rest(whole, cut, now[4], now[5]));
                 if (cut != null && !Bars.Any(cut)) { window.Close(); MessageBox.Show(this, name + "\n\n" + string.Format(L.T("No black bars to hide. I checked {0} points of the movie: in at least one the picture fills the whole frame ({1}).", "Nessuna banda nera da nascondere. Ho controllato {0} punti del film: in almeno uno l'immagine riempie tutto il fotogramma ({1})."), points, size(now[4], now[5])), "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
                 if (cut == null) text = string.Format(L.T("The black bars of this movie are hidden: {0}.\n\nShow them again, as in the original file ({1})?", "Le bande nere di questo film sono nascoste: {0}.\n\nLe mostro di nuovo, come nel file originale ({1})?"), size(now[4] - now[0] - now[2], now[5] - now[1] - now[3]), size(now[4], now[5]));
-                else text = string.Format(L.T("Now: {0}\nWithout the black bars: {1}\nBlack lines: {2} above, {3} below, {4} on the left, {5} on the right (same in the {6} points checked)\n\nHide them? The file gets a note that tells the player not to show them: picture and sound do not change, and you can undo it from the same menu entry.\n\n- MPC-BE follows the note. VLC ignores it and still shows the bars.\n- If you are still sharing this file with a torrent program, it will no longer match the original.\n- If the movie has a few scenes in a taller format (IMAX), their edges would be hidden.",
-                    "Adesso: {0}\nSenza le bande nere: {1}\nRighe nere: {2} sopra, {3} sotto, {4} a sinistra, {5} a destra (uguali nei {6} punti controllati)\n\nLe nascondo? Nel file scrivo un'indicazione che dice al lettore di non mostrarle: immagine e audio non cambiano, e puoi annullare dalla stessa voce del menu.\n\n- MPC-BE segue l'indicazione. VLC la ignora e mostra ancora le bande.\n- Se stai ancora condividendo il file con un programma torrent, non corrisponder\u00e0 pi\u00f9 all'originale.\n- Se il film ha qualche scena in un formato pi\u00f9 alto (IMAX), i suoi bordi resterebbero nascosti."), size(now[4], now[5]), size(now[4] - cut[0] - cut[2], now[5] - cut[1] - cut[3]), cut[1], cut[3], cut[0], cut[2], points);
+                else text = string.Format(L.T("Now: {0}\nWithout the black bars: {1}\nBlack lines: {2} above, {3} below, {4} on the left, {5} on the right (same in the {6} points checked)\n\nHide them? The file gets a note that tells the player not to show them: picture and sound do not change, and you can undo it from the same menu entry.\n\n- MPC-BE follows the note. VLC ignores it and still shows the bars.\n- If you are still sharing this file with a torrent program, it will no longer match the original.{7}",
+                    "Adesso: {0}\nSenza le bande nere: {1}\nRighe nere: {2} sopra, {3} sotto, {4} a sinistra, {5} a destra (uguali nei {6} punti controllati)\n\nLe nascondo? Nel file scrivo un'indicazione che dice al lettore di non mostrarle: immagine e audio non cambiano, e puoi annullare dalla stessa voce del menu.\n\n- MPC-BE segue l'indicazione. VLC la ignora e mostra ancora le bande.\n- Se stai ancora condividendo il file con un programma torrent, non corrisponder\u00e0 pi\u00f9 all'originale.{7}"), size(now[4], now[5]), size(now[4] - cut[0] - cut[2], now[5] - cut[1] - cut[3]), cut[1], cut[3], cut[0], cut[2], points,
+                    copy.Main == null ? "" : "\n\n" + string.Format(L.T("THIS MOVIE CHANGES FORMAT: most of it is {0}, but some scenes are taller (IMAX). I hide only what is black in the tallest scenes too, so nothing is lost: in the others thinner bars remain.", "QUESTO FILM CAMBIA FORMATO: quasi tutto \u00e8 {0}, ma alcune scene sono pi\u00f9 alte (IMAX). Nascondo solo ci\u00f2 che \u00e8 nero anche nelle scene pi\u00f9 alte, quindi non si perde nulla: nelle altre restano bande pi\u00f9 sottili."),
+                        new Film { Shape = Bars.Rest(whole, copy.Main, now[4], now[5]) }.Ratio.ToString("0.00")));
                 if (MessageBox.Show(this, name + "\n\n" + text, L.T("Black bars", "Bande nere"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { window.Close(); return; }
                 if (Busy || moving) { window.Close(); lblStatus.Text = L.T("Not done: another operation has started. Try again when it ends.", "Non fatto: \u00e8 partita un'altra operazione. Riprova quando finisce."); return; }
                 StopQuiet(); moving = true; copy.Step = L.T("Writing the note in the file", "Scrivo l'indicazione nel file"); copy.Percent = -1;
