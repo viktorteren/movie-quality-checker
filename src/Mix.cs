@@ -698,6 +698,29 @@ namespace MovieQualityChecker
         }
         static string Second(double s) { return ",\"value\":{\"time\":{\"hours\":" + (int)(s / 3600) + ",\"minutes\":" + (int)(s / 60) % 60 + ",\"seconds\":" + (int)s % 60 + ",\"milliseconds\":" + (int)(s * 1000) % 1000 + "}}"; }
 
+        // Moves a movie that has just been opened to the given second; false if Kodi has not gone there in time. Asked again only after a while: a slow disc needs its time
+        public static bool Seek(int port, double second, int seconds)
+        {
+            double asked = -1;
+            for (double end = Clock + seconds; Clock < end; Thread.Sleep(300))
+            {
+                try
+                {
+                    using (KodiLink.Line l = new KodiLink.Line(port))
+                    {
+                        string id = l.Player(); if (id == null) continue;
+                        string r = l.Ask("Player.GetProperties", id + ",\"properties\":[\"time\",\"speed\"]"); double t = Time(r);
+                        if (asked >= 0 && Math.Abs(t - second) < 15) return true;
+                        if (t < 1 || KodiLink.Value(r, "speed") != "1" || asked >= 0 && Clock - asked < 8) continue;   // not playing yet, or on its way
+                        l.Ask("Player.Seek", id + Second(second)); asked = Clock;
+                    }
+                }
+                catch (SocketException) { }   // still starting
+                catch (IOException) { }
+            }
+            return false;
+        }
+
         void Run()
         {
             for (double end = Clock + 60; !stop && Clock < end; Thread.Sleep(300))

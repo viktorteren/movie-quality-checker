@@ -157,6 +157,10 @@ function Test-Pure {
     Check ($quiet -eq $sound.Replace('83-81-02', '83-81-20') -and $quiet -ne $sound -and $null -eq $De::Silent((New-Object byte[] 50))) 'MIX with Kodi: only the audio tracks are hidden'
     $Kd = [MovieQualityChecker.KodiDriver]
     Check ([Math]::Abs($Kd::Time('{"id":3,"result":{"speed":1,"time":{"hours":1,"milliseconds":250,"minutes":2,"seconds":3}}}') - 3723.25) -lt 1e-9 -and $Kd::Time('{"error":{"code":-32100}}') -eq -1) 'MIX with Kodi: position read'
+    # a Kodi that starts slowly: nothing plays at first, then it takes one jump
+    Add-Type 'using System; using System.Net; using System.Net.Sockets; using System.Text; using System.Text.RegularExpressions; using System.Threading; public static class FakeKodi { public static int Seeks; static double at, since; static int asked; static double Now { get { return Environment.TickCount / 1000.0; } } public static int Start() { TcpListener t = new TcpListener(IPAddress.Loopback, 0); t.Start(); new Thread(() => { while (true) { using (TcpClient c = t.AcceptTcpClient()) try { NetworkStream n = c.GetStream(); byte[] b = new byte[9999]; int k; while ((k = n.Read(b, 0, b.Length)) > 0) { string q = Encoding.UTF8.GetString(b, 0, k), r = "{}"; if (q.Contains("GetActivePlayers")) { if (++asked == 3) since = Now; r = asked < 3 ? "[]" : "[{\"playerid\":1}]"; } else if (q.Contains("Player.Seek")) { Seeks++; Func<string, int> v = x => int.Parse(Regex.Match(q, "\"" + x + "\":(\\d+)").Groups[1].Value); at = v("hours") * 3600 + v("minutes") * 60 + v("seconds"); since = Now; } else { int s = (int)(at + Now - since); r = "{\"speed\":1,\"time\":{\"hours\":" + s / 3600 + ",\"milliseconds\":0,\"minutes\":" + s / 60 % 60 + ",\"seconds\":" + s % 60 + "}}"; } byte[] o = Encoding.UTF8.GetBytes("{" + Regex.Match(q, "\"id\":\\d+").Value + ",\"jsonrpc\":\"2.0\",\"result\":" + r + "}"); n.Write(o, 0, o.Length); } } catch (Exception) { } } }) { IsBackground = true }.Start(); return ((IPEndPoint)t.LocalEndpoint).Port; } }'
+    $port = [FakeKodi]::Start()
+    Check ($Kd::Seek($port, 4325, 15) -and [FakeKodi]::Seeks -eq 1 -and -not $Kd::Seek(1, 10, 1)) "Kodi: opened at a given second, asked once ($([FakeKodi]::Seeks))"
     [IO.File]::WriteAllText("$Dir\gui.xml", '<settings version="2"><setting id="audiooutput.audiodevice">DIRECTSOUND:default</setting><setting id="audiooutput.guisoundmode">0</setting><setting id="other">changed</setting></settings>')
     [IO.File]::WriteAllText("$Dir\kodi-restore.xml", "<restore file=`"$Dir\gui.xml`"><setting id=`"audiooutput.audiodevice`">WASAPI:mine</setting></restore>"); $Kd::Restore(); $gui = [IO.File]::ReadAllText("$Dir\gui.xml")
     Check ($gui.Contains('WASAPI:mine') -and -not $gui.Contains('guisoundmode') -and $gui.Contains('changed') -and -not (Test-Path "$Dir\kodi-restore.xml")) 'MIX with Kodi: the sound settings are put back, the others stay'
@@ -601,6 +605,13 @@ function Test-Scenes {
     Check ($el -ge 0 -and $rear.Count -eq 1 -and $rear[0].Start -eq 20) "7.1 file: rear scene at 20 s: $($film.Scenes) (${el}s)"
     $lv = Get-F 'lv'
     Check ($lv.Columns.ContainsKey('prova') -and $lv.Columns.ContainsKey('picco') -and (Get-F 'sceneList').Items.Count -ge 1 -and $lv.SelectedItems.Count -eq 1) 'column added and scenes listed for the selected movie'
+    $rows = @((Get-F 'sceneList').Items | ForEach-Object { "$($_.SubItems[2].Text)/$($_.SubItems[3].Text)/$($_.SubItems[4].Text)" })
+    Check ($rows[0] -match '^\d+:\d\d/\d+/$' -and @($rows | Where-Object { $_ -match '^//\d+%$' }).Count -ge 1 -and @($rows | Where-Object { $_ -match '/\d+/\d' }).Count -eq 0) "scene list: score and percent in their own column: $($rows -join ' | ')"
+    # right click on a scene, without showing the menu; the exe itself stands for Kodi
+    $list = Get-F 'sceneList'; $list.Items[0].Selected = $true; $CacheT = [MovieQualityChecker.Cache]; $ownKodi = $CacheT::Kodi
+    $texts = foreach ($k in '', $Exe) { $CacheT::Kodi = $k; $ask = New-Object ComponentModel.CancelEventArgs $true; [Windows.Forms.ToolStripDropDown].GetMethod('OnOpening', [Reflection.BindingFlags]'Instance,NonPublic').Invoke($list.ContextMenuStrip, [object[]]@($ask.PSObject.BaseObject)) | Out-Null; "$($ask.Cancel): $(@($list.ContextMenuStrip.Items | ForEach-Object { $_.Text }) -join ',')" }
+    $CacheT::Kodi = $ownKodi
+    Check ($texts[0] -match '^False: [^,]+\)$' -and $texts[1] -match '^False: [^,]+\),,Kodi$') "right click on a scene: $($texts -join ' | ')"
     Check (@(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'MovieQualityChecker-*').Count -eq $before) 'temporary folder deleted'
 
     # the queue stays open: movies added while one is being analysed, each only once

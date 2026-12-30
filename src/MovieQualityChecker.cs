@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.19.0")]
+[assembly: AssemblyVersion("0.7.20.0")]
 
 namespace MovieQualityChecker
 {
@@ -1784,7 +1784,7 @@ namespace MovieQualityChecker
             menu.Opening += (s, e) => FillLanguageMenu(spoken);
 #if !LINUX
             ToolStripMenuItem how = new ToolStripMenuItem(L.T("Choose how to open it", "Scegli come aprirlo")); menu.Items.Insert(1, how);
-            menu.Opening += (s, e) => FillOpenMenu(how);
+            menu.Opening += (s, e) => how.Enabled = FillOpenMenu(how.DropDownItems, -1);
 #endif
             menu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem columns = new ToolStripMenuItem(L.T("Columns", "Colonne")); menu.Items.Add(columns);
@@ -1844,14 +1844,23 @@ namespace MovieQualityChecker
             right.Dock = DockStyle.Fill; right.FixedPanel = FixedPanel.Panel2;
             Panel info = new Panel { Dock = DockStyle.Bottom, Height = Cache.InfoHeight };
             txtInfo.Dock = DockStyle.Fill;
-            foreach (string c in new string[] { L.T("Time", "Minuto") + ":80", L.T("Where", "Dove") + ":185", L.T("From there", "Da l\u00ec") + ":90" }) sceneList.Columns.Add(c.Split(':')[0], int.Parse(c.Split(':')[1]));
+            foreach (string c in new string[] { L.T("Time", "Minuto") + ":80", L.T("Where", "Dove") + ":135", L.T("Length", "Durata") + ":70", L.T("Score", "Punteggio") + ":90", L.T("% of sound", "% del suono") + ":100" }) sceneList.Columns.Add(c.Split(':')[0], int.Parse(c.Split(':')[1]));
             sceneList.Font = new Font("Segoe UI", 9.5f);
             sceneList.MouseDoubleClick += (s, e) => PlayScene();
-            sceneList.ColumnClick += (s, e) => { if (sceneCol == e.Column) sceneAsc = !sceneAsc; else { sceneCol = e.Column; sceneAsc = e.Column != 2; } SortScenes(); };
+            sceneList.ColumnClick += (s, e) => { if (sceneCol == e.Column) sceneAsc = !sceneAsc; else { sceneCol = e.Column; sceneAsc = e.Column < 2; } SortScenes(); };
             sceneList.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { PlayScene(); e.Handled = true; e.SuppressKeyPress = true; } };
             sceneList.Enter += (s, e) => AcceptButton = null;   // Enter plays the scene, it does not start a scan
             sceneList.Leave += (s, e) => AcceptButton = btnScan;
-            tip.SetToolTip(sceneList, L.T("Double click or Enter: play from 5 seconds before", "Doppio clic o Invio: riproduci da 5 secondi prima"));
+            tip.SetToolTip(sceneList, L.T("Double click or Enter: play from 5 seconds before", "Doppio clic o Invio: riproduci da 5 secondi prima") + (Os.Win ? L.T("\nRight click: choose how to open it", "\nTasto destro: scegli come aprirlo") : ""));
+#if !LINUX
+            ContextMenuStrip from = new ContextMenuStrip(); sceneList.ContextMenuStrip = from;
+            from.Opening += (s, e) =>
+            {
+                e.Cancel = sceneList.SelectedItems.Count != 1 || Sel().Count != 1; if (e.Cancel) return;
+                if (FillOpenMenu(from.Items, SceneStart())) from.Items.Insert(0, new ToolStripSeparator());
+                from.Items.Insert(0, new ToolStripMenuItem((File.Exists(Players.MpcBe) ? "MPC-BE" : L.T("Default player", "Lettore predefinito")) + L.T("  (double click)", "  (doppio clic)"), null, (o, a) => PlayScene()));
+            };
+#endif
             scenePanel.Controls.Add(sceneList); scenePanel.Controls.Add(sceneHead);
             info.Controls.Add(txtInfo); info.Controls.Add(scenePanel);
             info.Resize += (s, e) => scenePanel.Width = info.Width / 2;
@@ -2437,27 +2446,28 @@ namespace MovieQualityChecker
             if (!show) return;
             sceneHead.Text = L.T("Score ", "Punteggio ") + Speakers.Points(f.Scenes) + ":  " + Speakers.Summary(f.Scenes) + L.T("  (1 to 5)\nHow much the movie uses those speakers, not how good yours are.", "  (da 1 a 5)\nQuanto il film usa quei diffusori, non quanto sono buoni i tuoi.");
             foreach (Speakers.Scene s in Speakers.Scenes(f.Scenes).OrderByDescending(x => x.Zone == 'p'))
-                sceneList.Items.Add(new ListViewItem(new string[] { TimeSpan.FromSeconds(s.Start).ToString(@"h\:mm\:ss"), Speakers.ZoneName(s.Zone) + (s.Length > 0 ? "  (" + TimeSpan.FromSeconds(s.Length).ToString(@"m\:ss") + ")" : ""), s.Percent + (s.Zone == 'p' ? "" : "%") }) { Tag = s });
+                sceneList.Items.Add(new ListViewItem(new string[] { TimeSpan.FromSeconds(s.Start).ToString(@"h\:mm\:ss"), Speakers.ZoneName(s.Zone), s.Length > 0 ? TimeSpan.FromSeconds(s.Length).ToString(@"m\:ss") : "", s.Zone == 'p' ? s.Percent.ToString() : "", s.Zone == 'p' ? "" : s.Percent + "%" }) { Tag = s });
             SortScenes();
         }
 
         void SortScenes()
         {
             if (sceneCol < 0) return;
-            Func<ListViewItem, IComparable> key = i => { Speakers.Scene s = (Speakers.Scene)i.Tag; return sceneCol == 0 ? s.Start : sceneCol == 1 ? (IComparable)i.SubItems[1].Text : s.Percent; };
+            Func<ListViewItem, IComparable> key = i => { Speakers.Scene s = (Speakers.Scene)i.Tag; return sceneCol == 0 ? s.Start : sceneCol == 1 ? (IComparable)i.SubItems[1].Text : sceneCol == 2 ? s.Length : (s.Zone == 'p') == (sceneCol == 3) ? s.Percent : -1; };   // 3: score of the best moments, 4: percent of the scenes
             List<ListViewItem> all = sceneList.Items.Cast<ListViewItem>().ToList(); ListViewItem chosen = all.FirstOrDefault(i => i.Selected);
             all = (sceneAsc ? all.OrderBy(key) : all.OrderByDescending(key)).ToList();
             sceneList.BeginUpdate(); sceneList.Items.Clear(); sceneList.Items.AddRange(all.ToArray());
             if (chosen != null) { chosen.Selected = true; chosen.Focused = true; chosen.EnsureVisible(); }
-            for (int c = 0; c < 3; c++) sceneList.Columns[c].Text = sceneList.Columns[c].Text.Split(new[] { "  " }, StringSplitOptions.None)[0] + (c != sceneCol ? "" : sceneAsc ? "  ^" : "  v");
+            for (int c = 0; c < sceneList.Columns.Count; c++) sceneList.Columns[c].Text = sceneList.Columns[c].Text.Split(new[] { "  " }, StringSplitOptions.None)[0] + (c != sceneCol ? "" : sceneAsc ? "  ^" : "  v");
             sceneList.EndUpdate();
         }
 
         void PlayScene()
         {
             List<Film> s = Sel(); if (s.Count != 1 || sceneList.SelectedItems.Count != 1) return;
-            Play(s[0], Math.Max(0, ((Speakers.Scene)sceneList.SelectedItems[0].Tag).Start - 5));
+            Play(s[0], SceneStart());
         }
+        int SceneStart() { return Math.Max(0, ((Speakers.Scene)sceneList.SelectedItems[0].Tag).Start - 5); }
 
         void UpdateSel()
         {
@@ -2936,7 +2946,7 @@ namespace MovieQualityChecker
         {
             foreach (Process p in running) using (p) { p.CloseMainWindow(); if (!p.WaitForExit(20000)) throw new Exception(L.T("Kodi did not close: close it yourself and try again.", "Kodi non si \u00e8 chiuso: chiudilo tu e riprova.")); }
         }
-        void OpenKodi(Film f, Track track)
+        void OpenKodi(Film f, Track track, int at)
         {
             string name = "Movie quality checker"; Process[] running; string exe = AskKodi(out running); if (exe == null) return;
             Cursor = Cursors.AppStarting;
@@ -2950,31 +2960,35 @@ namespace MovieQualityChecker
             {
                 if (IsDisposed) return; Cursor = Cursors.Default;
                 if (t.IsFaulted) { MessageBox.Show(this, t.Exception.GetBaseException().Message, name); return; }
-                if (track == null) return;
+                if (track == null && at < 0) return;
                 // No message box here: it would take the screen from the movie
-                Task.Factory.StartNew(() => KodiLink.SetAudio(KodiLink.PORT, f.Tracks, track, 120), TaskCreationOptions.LongRunning).ContinueWith(a => { if (!IsDisposed && !a.Result) lblStatus.Text = L.T("Kodi did not take the audio track: choose it in Kodi.", "Kodi non ha accettato la traccia audio: sceglila in Kodi."); }, TaskScheduler.FromCurrentSynchronizationContext());
+                Task.Factory.StartNew(() => (track == null || KodiLink.SetAudio(KodiLink.PORT, f.Tracks, track, 120) ? "" : L.T("Kodi did not take the audio track: choose it in Kodi.  ", "Kodi non ha accettato la traccia audio: sceglila in Kodi.  ")) + (at < 0 || KodiDriver.Seek(KodiLink.PORT, at, 120) ? "" : string.Format(L.T("Kodi did not go to {0}.", "Kodi non \u00e8 andato a {0}."), TimeSpan.FromSeconds(at).ToString(@"h\:mm\:ss"))), TaskCreationOptions.LongRunning)
+                    .ContinueWith(a => { if (!IsDisposed && a.Result != "") lblStatus.Text = a.Result; }, TaskScheduler.FromCurrentSynchronizationContext());
             }, TaskScheduler.FromCurrentSynchronizationContext());
         }
-        // Dolby Vision in Kodi with the best track of each language, then the Atmos MIX for the languages without their own 3D audio
-        void FillOpenMenu(ToolStripMenuItem item)
+        // Dolby Vision in Kodi with the best track of each language, then the Atmos MIX for the languages without their own 3D audio.
+        // at: second to start from, -1 = the beginning. false = nothing to choose
+        bool FillOpenMenu(ToolStripItemCollection to, int at)
         {
-            List<Film> sel = Sel(); Film f = sel.Count == 1 && !sel[0].IsAudio && sel[0].Err == null ? sel[0] : null; ToolStripItemCollection to = item.DropDownItems; to.Clear(); item.Enabled = f != null && (f.Dv != "" || Mix.Dubs(f.Tracks).Count > 0); if (!item.Enabled) return;
+            List<Film> sel = Sel(); Film f = sel.Count == 1 && !sel[0].IsAudio && sel[0].Err == null ? sel[0] : null; to.Clear(); bool kodi = File.Exists(Cache.Kodi); if (f == null || f.Dv == "" && !kodi && Mix.Dubs(f.Tracks).Count == 0) return false;
             Func<string, string> spoken = l => l == "" ? L.T("language not stated", "lingua non indicata") : L.It ? Title(l).ToLower() : Title(l);
             Func<IEnumerable<Track>, IEnumerable<Track>> sorted = l => l.OrderByDescending(x => x.Lang == L.T("eng", "ita")).ThenByDescending(x => x.Lang == "eng").ThenByDescending(x => x.Is3D).ThenBy(x => Title(x.Lang), StringComparer.CurrentCultureIgnoreCase);
             if (f.Dv != "" && !f.DvOnWindows && !f.DvAdded) to.Add(L.T("Dolby Vision: this version does not work from Windows", "Dolby Vision: questa versione non funziona da Windows")).Enabled = false;
             else if (f.Dv != "")
             {
-                foreach (Track t in sorted(f.Tracks.Where(x => !x.Extra).Select(x => x.Lang).Distinct().Select(f.Best))) { Track track = t; to.Add("Dolby Vision + " + spoken(t.Lang) + ": " + t.Label, null, (s, e) => OpenKodi(f, track)); }
-                if (to.Count == 0) to.Add("Dolby Vision", null, (s, e) => OpenKodi(f, null));
+                foreach (Track t in sorted(f.Tracks.Where(x => !x.Extra).Select(x => x.Lang).Distinct().Select(f.Best))) { Track track = t; to.Add("Dolby Vision + " + spoken(t.Lang) + ": " + t.Label, null, (s, e) => OpenKodi(f, track, at)); }
+                if (to.Count == 0) to.Add("Dolby Vision", null, (s, e) => OpenKodi(f, null, at));
                 if (f.DvAdded) to.Add(L.T("(keep this app open while it plays)", "(tieni aperta questa app durante il film)")).Enabled = false;
             }
+            if (kodi && !f.DvOnWindows && !f.DvAdded) to.Add("Kodi", null, (s, e) => OpenKodi(f, null, at));
             if (to.Count > 0 && Mix.Dubs(f.Tracks).Count > 0) to.Add(new ToolStripSeparator());
             foreach (Track t in sorted(Mix.Dubs(f.Tracks)))
             {
                 string lang = t.Lang, mix = string.Format(L.T("Atmos MIX: {0} sound, placed like the {1} Atmos", "MIX Atmos: audio in {0}, disposto come l'Atmos in {1}"), spoken(lang), spoken(Mix.Objects(f.Tracks).Lang)); bool free = !Busy && probe != null && mixing == null;
-                if ((f.DvOnWindows || f.DvAdded) && !f.IsDisc && f.FullPath.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase)) to.Add("Dolby Vision + " + mix + L.T("  (experimental)", "  (sperimentale)"), null, (s, e) => OpenMix(f, lang, 0, true)).Enabled = free;
-                to.Add(mix + (f.Dv != "" ? L.T("  (no Dolby Vision)", "  (senza Dolby Vision)") : ""), null, (s, e) => OpenMix(f, lang, 0, false)).Enabled = free;
+                if ((f.DvOnWindows || f.DvAdded) && !f.IsDisc && f.FullPath.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase)) to.Add("Dolby Vision + " + mix + L.T("  (experimental)", "  (sperimentale)"), null, (s, e) => OpenMix(f, lang, Math.Max(0, at), true)).Enabled = free;
+                to.Add(mix + (f.Dv != "" ? L.T("  (no Dolby Vision)", "  (senza Dolby Vision)") : ""), null, (s, e) => OpenMix(f, lang, Math.Max(0, at), false)).Enabled = free;
             }
+            return true;
         }
         MixWindow mixing;
         void OpenMix(Film f, string lang, double from, bool dv)
