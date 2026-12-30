@@ -562,12 +562,19 @@ function Test-Scenes {
     $r = 'h4 b2 r3 s5|h1911:44 b1911:20 r2002:31'
     Check ($S::Summary($r) -eq 'Height 4  Rear height 2  Rear 3  Sides 5' -and $S::Points($r) -eq 148 -and @($S::Scenes($r))[1].Zone -eq 'b') 'rear height read back, not counted twice in the score'
 
+    # speakers: 3 in front, then 2 behind. From front to back, across the front only, a sound that only starts, a slow one that counts for half
+    $shift = foreach ($m in @(@(4, 0, 0, 0, 0), @(0, 0, 0, 4, 0)), @(@(4, 0, 0, 0, 0), @(0, 4, 0, 0, 0)), @(@(1, 0, 0, 0, 0), @(1, 0, 0, 4, 0)), @(@(0, 0, 0, 8, 0), @(0, 0, 0, 7, 1))) { $S::Shift([double[]]$m[0], [double[]]$m[1], 3) }
+    Check ("$shift" -eq '4 0 0 4') "movement: energy that changes speaker: $shift"
+    $r = $S::Rate($front, $quiet, $quiet, $null, $null, $null, (New-Series 300 0.05 100 110))
+    Check ($r -eq 'r1 s1 m2|m100:50' -and $S::Points($r) -eq 67 -and $S::Complete('h2 r1 m1|') -and $S::Complete('s1|') -and -not $S::Complete('h2 b1 r1|') -and -not $S::Complete('s1 nt|')) "movement rated, and Atmos results without it are not complete: $r"
+
     # channel k of the decoded audio is the k-th object id: LFE 3 ignored, bed 8 up, object 10 at its height, first in front and then behind
     $meta = '  - ID: 10', '    samplePos: 0', '    pos: [0, 1, 0.5]', '  - ID: 3', '    samplePos: 0', '  - ID: 8', '    samplePos: 0', '  - ID: 10', '    samplePos: 48000', '    pos: [0, -1, 1]'
     $ch = New-Object 'Collections.Generic.List[double[]]'; $ch.Add([double[]](9, 1, 2)); $ch.Add([double[]](9, 1, 2))
     $up = New-Object double[] 2; $back = New-Object double[] 2; $all = New-Object double[] 2
-    $S::Heights([string[]]$meta, $ch, 0, $up, $back, $all)
-    Check ($all[0] -eq 3 -and $up[0] -eq 2 -and $up[1] -eq 3 -and $back[0] -eq 0 -and $back[1] -eq 2) 'height and rear height from the object metadata'
+    $gone = New-Object double[] 2
+    $S::Heights([string[]]$meta, $ch, 0, $up, $back, $all, $gone)
+    Check ($all[0] -eq 3 -and $up[0] -eq 2 -and $up[1] -eq 3 -and $back[0] -eq 0 -and $back[1] -eq 2 -and $gone[0] -eq 0 -and $gone[1] -eq 2) "height, rear height and movement from the object metadata: $gone"
     $P = [MovieQualityChecker.Players]
     Check ($P::Args('C:\x\mpc-hc64.exe', 'D:\a b.mkv', 7) -eq '"D:\a b.mkv" /start 7000' -and $P::Args('C:\x\vlc.exe', 'D:\a.mkv', 7) -eq '--start-time=7 "D:\a.mkv"' -and $null -eq $P::Args('C:\x\wmplayer.exe', 'D:\a.mkv', 7)) 'player arguments to start at a second'
 
@@ -606,6 +613,11 @@ function Test-Scenes {
     Select-Only 'more62*'; Call 'FindScenes' @()
     $el = Step-Win { $null -eq (Get-F 'analysis') } 40
     Check ($el -ge 0 -and (Get-F 'soundDone') -eq 1) 'queue: starts again after Cancel'
+    $click = [Windows.Forms.Button].GetMethod('OnClick', $fl); $none = , [EventArgs]::Empty
+    Call 'FindScenes' @(); $click.Invoke((Get-F 'btnPause'), $none); $held = Step-Win { $null -eq (Get-F 'analysis') } 3; $label = (Get-F 'btnPause').Text
+    $click.Invoke((Get-F 'btnPause'), $none); $el = Step-Win { $null -eq (Get-F 'analysis') } 40; $done = Get-F 'soundDone'
+    Call 'FindScenes' @(); $click.Invoke((Get-F 'btnPause'), $none); $click.Invoke((Get-F 'btnStop'), $none); $end = Step-Win { $null -eq (Get-F 'analysis') } 20
+    Check ($held -eq -1 -and $label -eq 'Resume' -and $el -ge 0 -and $done -eq 1 -and $end -ge 0 -and (Get-F 'soundDone') -eq 0) "queue: Pause holds the movie, Resume ends it, Cancel works while paused ($held, $label, $el, $end)"
     foreach ($i in $lv.Items) { $i.Selected = $false }
     Close-Win
 }
