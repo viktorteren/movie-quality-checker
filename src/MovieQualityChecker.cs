@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.9.0")]
+[assembly: AssemblyVersion("0.7.10.0")]
 
 namespace MovieQualityChecker
 {
@@ -903,11 +903,16 @@ namespace MovieQualityChecker
         }
 
         static double Length(XElement format) { double s; return format != null && double.TryParse((string)format.Attribute("duration"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out s) ? s : 0; }
-        const string SHAPE = "width,height,sample_aspect_ratio:stream_disposition=attached_pic";
+        const string CROP = "crop_left,crop_top,crop_right,crop_bottom";
+        // Each value is <side_datum key="..." value="..."/> (in old ffprobe versions an attribute of side_data)
+        static string Datum(XElement s, string k) { return s.Descendants("side_datum").Where(d => (string)d.Attribute("key") == k).Select(d => (string)d.Attribute("value")).Concat(s.Descendants("side_data").Select(d => (string)d.Attribute(k))).FirstOrDefault(v => v != null); }
+        const string SHAPE = "width,height,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data=" + CROP;
         static bool Moving(XElement s) { return !s.Elements("disposition").Any(d => (string)d.Attribute("attached_pic") == "1"); }   // not a cover
         static string ShapeOf(XElement s)
         {
-            long w = (int?)s.Attribute("width") ?? 0, h = (int?)s.Attribute("height") ?? 0, a, b; if (w <= 0 || h <= 0) return "";
+            long w = (int?)s.Attribute("width") ?? 0, h = (int?)s.Attribute("height") ?? 0, a, b;
+            // Bars hidden by the file (see Bars). Versions of ffprobe that do not list them put them in the shape of the pixels: same result
+            int[] cut = CROP.Split(',').Select(k => { int v; return int.TryParse(Datum(s, k), out v) ? v : 0; }).ToArray(); w -= cut[0] + cut[2]; h -= cut[1] + cut[3]; if (w <= 0 || h <= 0) return "";
             string[] pixel = ((string)s.Attribute("sample_aspect_ratio") ?? "").Split(':');
             if (pixel.Length != 2 || !long.TryParse(pixel[0], out a) || !long.TryParse(pixel[1], out b) || a <= 0 || b <= 0 || a == b) return w + ":" + h;
             return Film.Simple(w * a, h * b) ?? Math.Max(1, (w * a + b / 2) / b) + ":" + h;
@@ -916,7 +921,7 @@ namespace MovieQualityChecker
         {
             if (f.Err != null) return;
             if (f.Name.EndsWith(".iso", StringComparison.OrdinalIgnoreCase)) { f.Err = L.T("ISO disc image: mount it (double click) and scan the drive", "Immagine disco ISO: montala (doppio clic) e analizza l'unit\u00e0"); return; }
-            string err, xml = RunProbe(probe, "-show_entries format=bit_rate,duration:stream=index,id,codec_type,codec_name,profile,channels,bit_rate,color_transfer,pix_fmt,width,height,sample_aspect_ratio:stream_tags=language,title,BPS,BPS-eng:stream_disposition=comment,visual_impaired,attached_pic:stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id", f, out err);
+            string err, xml = RunProbe(probe, "-show_entries format=bit_rate,duration:stream=index,id,codec_type,codec_name,profile,channels,bit_rate,color_transfer,pix_fmt,width,height,sample_aspect_ratio:stream_tags=language,title,BPS,BPS-eng:stream_disposition=comment,visual_impaired,attached_pic:stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id," + CROP, f, out err);
             if (xml == null) { f.Err = err; return; }
             XElement top = XDocument.Parse(xml).Root, streams = top.Element("streams");
             int total = Kbps(top.Element("format")), video = 0, audios = 0;
@@ -1005,9 +1010,7 @@ namespace MovieQualityChecker
         static void ReadHdr(Film f, string probe, XElement s, bool discDv)
         {
             string tr = (string)s.Attribute("color_transfer") ?? "", dv = discDv ? "7" : "", compat = discDv ? "6" : "";
-            // Each value is <side_datum key="..." value="..."/> (in old ffprobe versions an attribute of side_data)
-            Func<string, string> datum = k => s.Descendants("side_datum").Where(d => (string)d.Attribute("key") == k).Select(d => (string)d.Attribute("value"))
-                .Concat(s.Descendants("side_data").Select(d => (string)d.Attribute(k))).FirstOrDefault(v => v != null);
+            Func<string, string> datum = k => Datum(s, k);
             string profile = datum("dv_profile");
             if (profile != null) { dv = profile; compat = datum("dv_bl_signal_compatibility_id") ?? ""; if (dv == "8" && compat != "" && compat != "0" || dv == "10" && compat != "") dv += "." + compat; }
             string hdr = tr == "smpte2084" ? "HDR10" : tr == "arib-std-b67" ? "HLG" : dv != "" && compat == "0" ? "" : dv == "7" || compat == "1" || compat == "6" ? "HDR10" : compat == "4" ? "HLG" : "SDR";
@@ -1592,9 +1595,10 @@ namespace MovieQualityChecker
             menu.Opening += (s, e) => rename.Enabled = !Busy && !moving && lv.SelectedItems.Count == 1;
             ToolStripItem trim = menu.Items.Add(L.T("Remove audio tracks...  (one or more MKV)", "Togli tracce audio...  (uno o pi\u00f9 MKV)"), null, (s, e) => RemoveTracks());
             ToolStripItem merge = menu.Items.Add(L.T("Merge two versions...  (select two MKV)", "Unisci due versioni...  (seleziona due MKV)"), null, (s, e) => MergeTracks());
+            ToolStripItem bars = menu.Items.Add(L.T("Black bars...  (hide or show, one MKV)", "Bande nere...  (nascondi o mostra, un MKV)"), null, (s, e) => BlackBars());
             menu.Opening += (s, e) =>
             {
-                List<Film> f = Sel(); bool free = !Busy && !moving && probe != null; trim.Enabled = free && f.Any(CanRemove); merge.Enabled = free && copying == null && f.Count == 2 && f.All(CanCopy);
+                List<Film> f = Sel(); bool free = !Busy && !moving && probe != null; trim.Enabled = free && f.Any(CanRemove); merge.Enabled = free && copying == null && f.Count == 2 && f.All(CanCopy); bars.Enabled = free && copying == null && f.Count == 1 && CanCrop(f[0]);
                 trim.Text = copying == null ? L.T("Remove audio tracks...  (one or more MKV)", "Togli tracce audio...  (uno o pi\u00f9 MKV)") : L.T("Remove audio tracks...  (add to the queue)", "Togli tracce audio...  (metti in coda)");
             };
             menu.Items.Add(L.T("Move selected to...", "Sposta selezionati in..."), null, (s, e) => MoveSelected());
@@ -2793,6 +2797,33 @@ namespace MovieQualityChecker
                     int v = d.Video; string main = now[v].FullPath, other = now[1 - v].FullPath, target = TrackChoice.NewName(main, L.T("merged", "unito")); int[] keep = d.Kept(v), keepOther = d.Kept(1 - v); bool subtitles = d.Subtitles.Checked; double shift = 0;
                     TrackCopy copy = new TrackCopy(ffmpeg, probe); Copying(copy, Path.GetFileName(target)).Work(() => { string part = copy.Merge(main, keep, other, keepOther, subtitles, target, out shift); File.Move(part, target); }, false, error => Merged(error, target, shift));
                 }
+            });
+        }
+
+        bool CanCrop(Film f) { return CanCopy(f) && !Trimming(f) && !leaving.Contains(f.FullPath); }
+        // Hides the black bars recorded in the picture, or shows them again: only the header of the file changes
+        void BlackBars()
+        {
+            List<Film> s = Sel(); if (s.Count != 1 || Busy || moving || probe == null || copying != null || !CanCrop(s[0])) return; string ffmpeg = CopyTool(); if (ffmpeg == null) return;
+            string path = s[0].FullPath, name = s[0].Name, shape = null; double seconds = s[0].Seconds; TrackCopy copy = new TrackCopy(ffmpeg, probe); int[] now = null, cut = null; int points = 0;
+            TrackWindow window = Copying(copy, name); window.Quick = true;
+            window.Work(() => { now = Bars.Get(path); if (!Bars.Any(now)) cut = copy.Measure(path, now[4], now[5], seconds, out points); }, false, error =>
+            {
+                Func<int, int, string> size = (w, h) => w + " x " + h + ",  " + new Film { Shape = w + ":" + h }.RatioLabel; string text;
+                if (error != null) { window.Close(); if (!(error is OperationCanceledException)) MessageBox.Show(this, name + "\n\n" + error.Message, "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                if (cut != null && !Bars.Any(cut)) { window.Close(); MessageBox.Show(this, name + "\n\n" + string.Format(L.T("No black bars to hide. I checked {0} points of the movie: in at least one the picture fills the whole frame ({1}).", "Nessuna banda nera da nascondere. Ho controllato {0} punti del film: in almeno uno l'immagine riempie tutto il fotogramma ({1})."), points, size(now[4], now[5])), "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+                if (cut == null) text = string.Format(L.T("The black bars of this movie are hidden: {0}.\n\nShow them again, as in the original file ({1})?", "Le bande nere di questo film sono nascoste: {0}.\n\nLe mostro di nuovo, come nel file originale ({1})?"), size(now[4] - now[0] - now[2], now[5] - now[1] - now[3]), size(now[4], now[5]));
+                else text = string.Format(L.T("Now: {0}\nWithout the black bars: {1}\nBlack lines: {2} above, {3} below, {4} on the left, {5} on the right (same in the {6} points checked)\n\nHide them? The file gets a note that tells the player not to show them: picture and sound do not change, and you can undo it from the same menu entry.\n\n- MPC-BE follows the note. VLC ignores it and still shows the bars.\n- If you are still sharing this file with a torrent program, it will no longer match the original.\n- If the movie has a few scenes in a taller format (IMAX), their edges would be hidden.",
+                    "Adesso: {0}\nSenza le bande nere: {1}\nRighe nere: {2} sopra, {3} sotto, {4} a sinistra, {5} a destra (uguali nei {6} punti controllati)\n\nLe nascondo? Nel file scrivo un'indicazione che dice al lettore di non mostrarle: immagine e audio non cambiano, e puoi annullare dalla stessa voce del menu.\n\n- MPC-BE segue l'indicazione. VLC la ignora e mostra ancora le bande.\n- Se stai ancora condividendo il file con un programma torrent, non corrisponder\u00e0 pi\u00f9 all'originale.\n- Se il film ha qualche scena in un formato pi\u00f9 alto (IMAX), i suoi bordi resterebbero nascosti."), size(now[4], now[5]), size(now[4] - cut[0] - cut[2], now[5] - cut[1] - cut[3]), cut[1], cut[3], cut[0], cut[2], points);
+                if (MessageBox.Show(this, name + "\n\n" + text, L.T("Black bars", "Bande nere"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { window.Close(); return; }
+                if (Busy || moving) { window.Close(); lblStatus.Text = L.T("Not done: another operation has started. Try again when it ends.", "Non fatto: \u00e8 partita un'altra operazione. Riprova quando finisce."); return; }
+                StopQuiet(); moving = true; copy.Step = L.T("Writing the note in the file", "Scrivo l'indicazione nel file"); copy.Percent = -1;
+                window.Work(() => { Bars.Set(path, cut ?? new int[4]); int w, h; shape = TrackCopy.Read(path, probe, out w, out h).Shape; }, true, failed =>
+                {
+                    moving = false; window.Close(); if (failed != null) { MessageBox.Show(this, name + "\n\n" + failed.Message, "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                    foreach (Film f in films.Where(f => f.FullPath.Equals(path, StringComparison.OrdinalIgnoreCase))) { f.Shape = shape; if (f.Key != null) Cache.Put(f.Key, f); }
+                    Cache.Save(); FillList(); lblStatus.Text = (cut == null ? L.T("Black bars shown again: ", "Bande nere di nuovo visibili: ") : L.T("Black bars hidden: ", "Bande nere nascoste: ")) + name;
+                });
             });
         }
 

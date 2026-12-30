@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -227,7 +228,7 @@ namespace MovieQualityChecker
                 StringBuilder a = new StringBuilder("-y -v error -nostdin -nostats -progress pipe:1 -i ").Append(Os.Quote(source)).Append(" -map 0");
                 foreach (Track t in f.Tracks.Where(t => !audio.Any(k => k.Stream == t.Stream))) a.Append(" -map -0:a:").Append(t.Stream.ToString(Inv));
                 a.Append(" -c copy -default_mode passthrough -disposition:v:0 +default -f matroska ").Append(Os.Quote(part));
-                mine = true; Copy(a.ToString(), part, s.Size - f.Tracks.Except(audio).Sum(t => TrackChoice.Bytes(f, t)), source); Unchanged(new Source[] { s }); Verify(part, f, w, h, audio, subtitles); Stopped(); return part;
+                mine = true; Copy(a.ToString(), part, s.Size - f.Tracks.Except(audio).Sum(t => TrackChoice.Bytes(f, t)), source); Bars.Keep(source, part); Unchanged(new Source[] { s }); Verify(part, f, w, h, audio, subtitles); Stopped(); return part;
             }
             catch (OperationCanceledException) { if (mine) Remove(part); throw; }
             catch (Exception ex) { if (mine) Remove(part); if (Cancel) throw new OperationCanceledException(); if (ex is IOException) throw; throw new IOException(L.T("Could not copy the tracks: ", "Non riesco a copiare le tracce: ") + ex.Message); }
@@ -263,7 +264,7 @@ namespace MovieQualityChecker
                 for (int i = 0; i < bb.Count; i++) x.Append(" -disposition:a:").Append((aa.Count + i).ToString(Inv)).Append(" -default");
                 if (subtitlesOfB) for (int i = 0; i < subB; i++) x.Append(" -disposition:s:").Append((subA + i).ToString(Inv)).Append(" -default");
                 x.Append(" -c copy -default_mode passthrough -disposition:v:0 +default -f matroska ").Append(Os.Quote(part));
-                mine = true; Copy(x.ToString(), part, sa.Size - fa.Tracks.Except(aa).Sum(t => TrackChoice.Bytes(fa, t)) + bb.Sum(t => TrackChoice.Bytes(fb, t))); Unchanged(new Source[] { sa, sb }); List<Track> all = aa.Concat(bb).ToList(); Verify(part, fa, wa, ha, all, subA + subB);
+                mine = true; Copy(x.ToString(), part, sa.Size - fa.Tracks.Except(aa).Sum(t => TrackChoice.Bytes(fa, t)) + bb.Sum(t => TrackChoice.Bytes(fb, t))); Bars.Keep(a, part); Unchanged(new Source[] { sa, sb }); List<Track> all = aa.Concat(bb).ToList(); Verify(part, fa, wa, ha, all, subA + subB);
                 int ia = aa.FindIndex(t => !t.Extra), ib = bb.FindIndex(t => !t.Extra);
                 if (ia >= 0 && ib >= 0 && Math.Abs(Align(part, ia, part, aa.Count + ib, fa.Seconds)) > .1)
                     throw new IOException(L.T("The copied audio tracks do not line up", "Le tracce audio copiate non sono allineate"));
@@ -271,6 +272,32 @@ namespace MovieQualityChecker
             }
             catch (OperationCanceledException) { if (mine) Remove(part); throw; }
             catch (Exception ex) { if (mine) Remove(part); if (Cancel) throw new OperationCanceledException(); if (ex is IOException) throw; throw new IOException(L.T("Could not merge the tracks: ", "Non riesco a unire le tracce: ") + ex.Message); }
+        }
+
+        // Black lines at the edges, left, top, right, bottom: only those black in every point checked. A dark scene has more of them, a full picture none
+        public int[] Measure(string path, int w, int h, double seconds, out int points)
+        {
+            int n = (int)Math.Max(8, Math.Min(40, seconds / 60)), x0 = w, y0 = h, x1 = 0, y1 = 0; points = 0; if (seconds <= 0) throw new IOException(L.T("The duration of the movie is not known", "La durata del film non \u00e8 nota"));
+            for (int i = 0; i < n; i++)
+            {
+                Step = L.T("Looking for the black bars", "Cerco le bande nere"); Percent = 100f * i / n;
+                string args = "-v info -nostdin -nostats -skip_frame nokey -ss " + Number(seconds * (i + .5) / n) + " -i " + Os.Quote(path) + " -map 0:v:0 -frames:v 2 -vf cropdetect=limit=0.08:round=2:skip=0:reset=0 -f null -";
+                Match last = Regex.Matches(Errors(args), @"crop=(\d+):(\d+):(\d+):(\d+)").Cast<Match>().LastOrDefault(); if (last == null) continue;   // black, or not readable
+                int[] v = Enumerable.Range(1, 4).Select(k => int.Parse(last.Groups[k].Value)).ToArray(); if (v[0] == 0 || v[1] == 0) continue;
+                points++; x0 = Math.Min(x0, v[2]); y0 = Math.Min(y0, v[3]); x1 = Math.Max(x1, v[2] + v[0]); y1 = Math.Max(y1, v[3] + v[1]);
+            }
+            Stopped(); if (points < n / 2) throw new IOException(L.T("Too few readable pictures to recognise the black bars", "Troppo poche immagini leggibili per riconoscere le bande nere"));
+            int[] cut = { x0, y0, w - x1, h - y1 };
+            for (int i = 0; i < 2; i++) if ((cut[i] + cut[i + 2]) * 100 < (i == 0 ? w : h)) cut[i] = cut[i + 2] = 0;   // under 1%: a thin edge, not a bar
+            return cut;
+        }
+        // What ffmpeg writes about the pictures it reads
+        string Errors(string args)
+        {
+            Stopped(); ProcessStartInfo si = new ProcessStartInfo(ffmpeg, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
+            using (Process p = new Process { StartInfo = si })
+                try { p.Start(); lock (childLock) children.Add(p); if (Cancel) try { p.Kill(); } catch { } string text = p.StandardError.ReadToEnd(); p.WaitForExit(); Stopped(); return text; }
+                finally { lock (childLock) children.Remove(p); try { if (!p.HasExited) p.Kill(); } catch { } }
         }
 
         byte[] Sound(string file, int stream, double start, double length)
@@ -427,10 +454,106 @@ namespace MovieQualityChecker
         }
     }
 
+    // The header of an MKV can tell the player not to show the edges of the picture (PixelCrop). Only the Tracks element is rewritten, in its own
+    // space and in the empty one after it: the rest of the file does not move, and the change can be undone
+    public static class Bars
+    {
+        const long SEGMENT = 0x18538067, TRACKS = 0x1654AE6B, CLUSTER = 0x1F43B675, VOID = 0xEC, CRC = 0xBF, TRACK = 0xAE, TYPE = 0x83, VIDEO = 0xE0, WIDTH = 0xB0, HEIGHT = 0xBA, SHOWN_W = 0x54B0, SHOWN_H = 0x54BA, UNIT = 0x54B2;
+        static readonly long[] EDGES = { 0x54CC, 0x54BB, 0x54DD, 0x54AA };   // left, top, right, bottom
+        class Node { public long Id; public byte[] Data; }
+
+        static IOException Odd() { return new IOException(L.T("The header of this file is not one I can change", "L'intestazione di questo file non \u00e8 di un tipo che so modificare")); }
+        static long Id(byte[] b, ref int p) { int n = 1; for (int m = 0x80; n < 5 && (b[p] & m) == 0; m >>= 1) n++; if (n > 4) throw Odd(); long v = 0; while (n-- > 0) v = v << 8 | b[p++]; return v; }
+        static long Length(byte[] b, ref int p)
+        {
+            int n = 1, m = 0x80; while (m > 0 && (b[p] & m) == 0) { m >>= 1; n++; } if (m == 0) throw Odd();
+            long v = b[p++] & (m - 1); bool open = v == m - 1; while (--n > 0) { open &= b[p] == 0xFF; v = v << 8 | b[p++]; } return open ? -1 : v;   // -1: not stated
+        }
+        static List<Node> Split(byte[] b)
+        {
+            List<Node> r = new List<Node>(); int p = 0;
+            while (p < b.Length) { long id = Id(b, ref p), n = Length(b, ref p); if (n < 0 || n > b.Length - p) throw Odd(); r.Add(new Node { Id = id, Data = b.Skip(p).Take((int)n).ToArray() }); p += (int)n; }
+            return r;
+        }
+        static byte[] Bytes(long v) { List<byte> r = new List<byte>(); do { r.Insert(0, (byte)v); v >>= 8; } while (v > 0); return r.ToArray(); }
+        static byte[] Size(long v, int least = 1) { int n = least; while (v >= (1L << 7 * n) - 1) n++; byte[] r = new byte[n]; long x = v | 1L << 7 * n; for (int i = n - 1; i >= 0; i--) { r[i] = (byte)x; x >>= 8; } return r; }
+        static byte[] Join(IEnumerable<Node> l) { return l.Where(e => e.Id != VOID && e.Id != CRC).SelectMany(e => Bytes(e.Id).Concat(Size(e.Data.Length)).Concat(e.Data)).ToArray(); }   // the checksum is optional, and would be wrong
+        static long Value(List<Node> l, long id, long missing) { Node e = l.FirstOrDefault(x => x.Id == id); return e == null ? missing : e.Data.Aggregate(0L, (v, x) => v << 8 | x); }
+
+        static byte[] At(Stream f, long at, int n) { byte[] b = new byte[n]; f.Position = at; int got = 0, k; while (got < n && (k = f.Read(b, got, n - got)) > 0) got += k; return b; }
+        // Where the Tracks element starts, its content, and the bytes it can take with the empty space after it
+        static byte[] Find(Stream f, out long at, out long room)
+        {
+            at = 0;
+            while (at < f.Length)
+            {
+                byte[] b = At(f, at, 16); int p = 0; long id = Id(b, ref p), n = Length(b, ref p);
+                if (id == SEGMENT) { at += p; continue; }
+                if (id == CLUSTER || n < 0) break;
+                if (id != TRACKS) { at += p + n; continue; }
+                if (n > 64 << 20) break;
+                byte[] tracks = At(f, at + p, (int)n); room = p + n; b = At(f, at + room, 16); p = 0; if (b[0] == VOID) { p = 1; long empty = Length(b, ref p); if (empty >= 0) room += p + empty; } return tracks;
+            }
+            throw Odd();
+        }
+        static Node Track(List<Node> tracks, out List<Node> track, out List<Node> video)
+        {
+            foreach (Node e in tracks.Where(e => e.Id == TRACK)) { track = Split(e.Data); Node v = track.FirstOrDefault(x => x.Id == VIDEO); if (Value(track, TYPE, 0) == 1 && v != null) { video = Split(v.Data); return e; } }
+            throw Odd();
+        }
+        static T Safely<T>(Func<T> what) { try { return what(); } catch (IndexOutOfRangeException) { throw Odd(); } }
+
+        public static bool Any(int[] cut) { return cut.Take(4).Any(x => x != 0); }
+        // Hidden lines: left, top, right, bottom; then width and height of the whole picture
+        public static int[] Get(string path)
+        {
+            using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) return Safely(() => Get(f));
+        }
+        static int[] Get(Stream f) { long at, room; List<Node> track, video; Track(Split(Find(f, out at, out room)), out track, out video); return EDGES.Select(id => (int)Value(video, id, 0)).Concat(new int[] { (int)Value(video, WIDTH, 0), (int)Value(video, HEIGHT, 0) }).ToArray(); }
+
+        // All zeros = shows everything again. The date of the file stays, so the index recognises it
+        public static void Set(string path, int[] cut)
+        {
+            DateTime written = File.GetLastWriteTimeUtc(path);
+            using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+            {
+                long at = 0; byte[] fresh = Safely(() => Fresh(f, cut, out at)), old = At(f, at, fresh.Length); bool ok = false;
+                try { f.Position = at; f.Write(fresh, 0, fresh.Length); f.Flush(true); ok = At(f, at, fresh.Length).SequenceEqual(fresh) && Get(f).Take(4).SequenceEqual(cut.Take(4)); }
+                finally { if (!ok) { f.Position = at; f.Write(old, 0, old.Length); f.Flush(true); } }
+                if (!ok) throw Odd();
+            }
+            try { File.SetLastWriteTimeUtc(path, written); } catch { }
+        }
+        static byte[] Fresh(Stream f, int[] cut, out long at)
+        {
+            long room; List<Node> tracks = Split(Find(f, out at, out room)), track, video; Node entry = Track(tracks, out track, out video);
+            long w = Value(video, WIDTH, 0), h = Value(video, HEIGHT, 0), wasW = w - Value(video, EDGES[0], 0) - Value(video, EDGES[2], 0), wasH = h - Value(video, EDGES[1], 0) - Value(video, EDGES[3], 0), nowW = w - cut[0] - cut[2], nowH = h - cut[1] - cut[3];
+            if (wasW <= 0 || wasH <= 0 || nowW <= 0 || nowH <= 0 || cut.Take(4).Any(x => x < 0)) throw Odd();
+            // Size on screen: that of the picture left, unless the pixels are not square. Always written: MPC-BE would otherwise stretch the picture
+            long a = nowW, b = nowH, shownW = Value(video, SHOWN_W, wasW), shownH = Value(video, SHOWN_H, wasH);
+            if (Value(video, UNIT, 0) < 4 && shownW > 0 && shownH > 0 && shownW * wasH != shownH * wasW)
+            {
+                a = shownW * wasH * nowW; b = shownH * wasW * nowH; long x = a, y = b; while (y != 0) { long z = x % y; x = y; y = z; } a /= x; b /= x;
+                long k = (nowW + a - 1) / a; a *= k; b *= k;
+            }
+            video.RemoveAll(e => EDGES.Contains(e.Id) || e.Id == SHOWN_W || e.Id == SHOWN_H || e.Id == UNIT);
+            for (int i = 0; i < 4; i++) if (cut[i] > 0) video.Add(new Node { Id = EDGES[i], Data = Bytes(cut[i]) });
+            video.Add(new Node { Id = SHOWN_W, Data = Bytes(a) }); video.Add(new Node { Id = SHOWN_H, Data = Bytes(b) });
+            track.First(e => e.Id == VIDEO).Data = Join(video); entry.Data = Join(track); byte[] body = Join(tracks), size = Size(body.Length); long left = room - 4 - size.Length - body.Length;
+            if (left < 0) throw new IOException(L.T("There is no room for the note in the header of this file", "Nell'intestazione di questo file non c'\u00e8 spazio per l'indicazione"));
+            if (left == 1) { size = Size(body.Length, size.Length + 1); left = 0; }
+            IEnumerable<byte> all = Bytes(TRACKS).Concat(size).Concat(body); if (left > 0) all = all.Concat(new byte[] { (byte)VOID }).Concat(left < 10 ? Size(left - 2) : Size(left - 9, 8));   // what is inside an empty space does not matter
+            return all.ToArray();
+        }
+        // A copy made by ffmpeg keeps the hidden lines but not the size on screen
+        public static void Keep(string from, string to) { try { int[] cut = Get(from); if (Any(cut)) Set(to, cut); } catch (IOException) { } }
+    }
+
     // Progress of a copy; the main window stays usable meanwhile
     public class TrackWindow : Form
     {
         readonly TrackCopy copy; Thread thread; DateTime start; bool swapping; float shown = -2; DateTime since; static Point last; public Func<int> Waiting = () => 0;   // movies in the queue
+        public bool Quick;   // a short check: Cancel does not ask
         readonly Label step = new Label { AutoSize = true }, time = new Label { AutoSize = true }; readonly ProgressBar bar = new ProgressBar { Width = 460, Height = 18 };
         readonly Button stop = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = L.T("Cancel", "Annulla") }; readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 500 };
         bool Running { get { return thread != null && thread.IsAlive; } }
@@ -443,14 +566,14 @@ namespace MovieQualityChecker
             foreach (Control c in new Control[] { step, bar, time, stop }) box.Controls.Add(c); Controls.Add(box);
             stop.Click += (s, e) => Close(); timer.Tick += (s, e) => Show(copy.Step, copy.Percent);
             if (!last.IsEmpty) { StartPosition = FormStartPosition.Manual; Location = last; } FormClosed += (s, e) => last = Location;
-            FormClosing += (s, e) => { if (!Running) { timer.Stop(); return; } e.Cancel = e.CloseReason == CloseReason.UserClosing; if (e.Cancel && Ask()) { copy.Stop(); stop.Enabled = false; } };
+            FormClosing += (s, e) => { if (!Running) { timer.Stop(); return; } e.Cancel = e.CloseReason == CloseReason.UserClosing; if (e.Cancel && (Quick && !swapping || Ask())) { copy.Stop(); stop.Enabled = false; } };
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         bool Ask() { return !swapping && MessageBox.Show(this, L.T("Stop the copy? The original of this movie is not touched.", "Interrompo la copia? L'originale di questo film non viene toccato.") + (Waiting() > 0 ? L.T("\nThe queue is emptied too.", "\nAnche la coda viene svuotata.") : ""), "Movie quality checker", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes; }
         // The app is closing: false = the user prefers to wait
         public bool MayClose(bool ask)
         {
-            if (Running && ask && !Ask()) return false;
+            if (Running && ask && !Quick && !Ask()) return false;
             if (!swapping) copy.Stop(); if (thread != null) thread.Join(swapping ? 60000 : 5000); return true;
         }
         // Time left in words, without a false precision
@@ -461,7 +584,7 @@ namespace MovieQualityChecker
         }
         void Show(string text, float percent)
         {
-            if (swapping) { text = L.T("Replacing the original...", "Sostituisco l'originale..."); percent = -1; }
+            if (swapping && !Quick) { text = L.T("Replacing the original...", "Sostituisco l'originale..."); percent = -1; }
             step.Text = text + (percent > 0 ? "  " + (int)percent + "%" : ""); bar.Style = percent < 0 ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous; if (percent >= 0) bar.Value = Math.Min(100, (int)percent);
             if (percent < shown || shown < 0) since = DateTime.Now; shown = percent; double gone = (DateTime.Now - since).TotalSeconds;
             string left = percent < 0 || percent >= 100 ? "" : gone > 5 && percent > 0.05 ? TimeLeft(gone * (100 - percent) / percent) : L.T("working it out...", "lo sto calcolando...");
