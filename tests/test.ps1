@@ -433,10 +433,10 @@ function Test-Gaps {
     $Sc::WriteCsv("$d\list.csv", $scan)
     $csv = Import-Csv "$d\list.csv" -Delimiter ';' -Encoding UTF8
     Check (($csv | Where-Object Movie -eq 'short.mkv').'Missing %' -match '^\d+$' -and ($csv | Where-Object Movie -eq 'stray.mkv').'Missing %' -eq '') 'CSV: missing percent'
-    $rows = @(); foreach ($real in $null, '', '1920:804') { $f = New-Object MovieQualityChecker.Film; $f.FullPath = 'C:\x\a.mkv'; $f.Name = 'a "b"; c.mkv'; $f.Shape = '1920:1080'; $f.Seconds = 3723; $f.Hdr = 'HDR10'; $f.Dv = '7'; $f.El = 'FEL'; $f.Scenes = 'h4 r2 s3|r10:40'; if ($null -ne $real) { $f.Real = $real }; $t1 = New-Object MovieQualityChecker.Track; $t1.Lang = 'ita'; $t1.Codec = 'eac3'; $t1.Profile = 'Atmos'; $t1.Ch = 6; $t1.Kbps = 768; $f.Tracks = New-Object Collections.Generic.List[MovieQualityChecker.Track]; $f.Tracks.Add($t1); $rows += $f }
+    $rows = @(); foreach ($real in $null, '', '1920:804') { $f = New-Object MovieQualityChecker.Film; $f.FullPath = 'C:\x\a.mkv'; $f.Name = 'a "b"; c.mkv'; $f.Shape = '1920:1080'; $f.Seconds = 3723; $f.Hdr = 'HDR10'; $f.Dv = '7'; $f.El = 'FEL'; $f.Scenes = 'h4 r2 s3|r10:40 p600-90:200'; if ($null -ne $real) { $f.Real = $real }; $t1 = New-Object MovieQualityChecker.Track; $t1.Lang = 'ita'; $t1.Codec = 'eac3'; $t1.Profile = 'Atmos'; $t1.Ch = 6; $t1.Kbps = 768; $f.Tracks = New-Object Collections.Generic.List[MovieQualityChecker.Track]; $f.Tracks.Add($t1); $rows += $f }
     $Sc::WriteCsv("$d\new.csv", [MovieQualityChecker.Film[]]$rows); $new = @(Import-Csv "$d\new.csv" -Delimiter ';' -Encoding UTF8); $n0 = $new[0]
-    $ratios = ($new | ForEach-Object { "$($_.'Aspect ratio') $($_.Format) $($_.'Black bars') $($_.'Real aspect ratio') $($_.'Real format')".Replace(',', '.') }) -join '|'; $rest = "$($n0.Duration) $($n0.HDR) $($n0.'Dolby Vision') $($n0.'Dolby Vision layer') $($n0.'Audio tracks') / $($n0.Italian) / $($n0.'Italian, channels') / $($n0.'Italian, kbps') $($n0.'Italian, quality') / $($n0.'Speaker test: height') $($n0.'Speaker test: rear height') $($n0.'Speaker test: sides') $($n0.'Speaker test: rear') $($n0.'Speaker test: score')"
-    Check ($n0.Movie -eq 'a "b"; c.mkv' -and $ratios -eq '1.78 16x9 ?  |1.78 16x9 no 1.78 16x9|1.78 16x9 yes 2.39 1920x804' -and $rest -eq '1:02:03 HDR10 DV 7 FEL 1 / Atmos DD+ / 5.1 ch / 768 lossy / 4  3 2 27') "CSV: one value per column: $ratios | $rest"
+    $ratios = ($new | ForEach-Object { "$($_.'Aspect ratio') $($_.Format) $($_.'Black bars') $($_.'Real aspect ratio') $($_.'Real format')".Replace(',', '.') }) -join '|'; $rest = "$($n0.Duration) $($n0.HDR) $($n0.'Dolby Vision') $($n0.'Dolby Vision layer') $($n0.'Audio tracks') / $($n0.Italian) / $($n0.'Italian, channels') / $($n0.'Italian, kbps') $($n0.'Italian, quality') / $($n0.'Speaker test: height') $($n0.'Speaker test: rear height') $($n0.'Speaker test: sides') $($n0.'Speaker test: rear') $($n0.'Speaker test: score') $($n0.'Speaker test: best moment') $($n0.'Speaker test: best moment, start')"
+    Check ($n0.Movie -eq 'a "b"; c.mkv' -and $ratios -eq '1.78 16x9 ?  |1.78 16x9 no 1.78 16x9|1.78 16x9 yes 2.39 1920x804' -and $rest -eq '1:02:03 HDR10 DV 7 FEL 1 / Atmos DD+ / 5.1 ch / 768 lossy / 4  3 2 27 200 0:10:00') "CSV: one value per column: $ratios | $rest"
 
     # cache: both new attributes survive, an index without them loads
     $f = New-Object MovieQualityChecker.Film; $f.Gaps = 'xx'; $f.Scenes = 'r2 s3|r10:40'
@@ -546,15 +546,15 @@ function Test-Scenes {
     $front = New-Series 300 0.1; $quiet = New-Series 300 0
     $r = $S::Rate($front, $quiet, (New-Series 300 0.05 100 130), $null, $null, $null)
     $sc = @($S::Scenes($r))
-    Check ($r.StartsWith('r3 s1|') -and $sc.Count -eq 1 -and $sc[0].Zone -eq 'r' -and $sc[0].Start -eq 100 -and $sc[0].Percent -eq 33) "rear burst only: $r"
+    Check ($r.StartsWith('r3 s1|') -and $sc.Count -eq 2 -and $sc[0].Zone -eq 'r' -and $sc[0].Start -eq 100 -and $sc[0].Percent -eq 33) "rear burst only: $r"
     $r = $S::Rate($front, $quiet, $quiet, (New-Series 300 0.044 200 215), $quiet, (New-Series 300 0.1))
     Check ($r.StartsWith('h2 b1 r1 s1|h200:44') -and $r -notlike '*b200*') "height burst only, not behind: $r"
     $r = $S::Rate($front, $quiet, $quiet, (New-Series 300 0.044 200 215), (New-Series 300 0.03 200 215), (New-Series 300 0.1))
     Check ($r.StartsWith('h2 b2 r1 s1|h200:44') -and $r -like '* b200:30*') "height burst behind: $r"
     $r = $S::Rate($quiet, $quiet, $quiet, $null, $null, $null)
-    Check ($r -eq 'r1 s1|') "silence: $r"
+    Check ($r -eq 'r1 s1|p0-300:0') "silence: $r"
     $r = $S::Rate($front, (New-Series 300 0.1), $null, $null, $null, $null)
-    $sc = @($S::Scenes($r)); $apart = $true
+    $sc = @($S::Scenes($r) | Where-Object { $_.Zone -ne 'p' }); $apart = $true
     for ($i = 1; $i -lt $sc.Count; $i++) { if ($sc[$i].Start - $sc[$i - 1].Start -lt 60) { $apart = $false } }
     Check ($r.StartsWith('s5|') -and $sc.Count -eq 5 -and $apart) "5.1: no rear, 5 scenes a minute apart: $r"
     $r = 'h4 r3 s5 nt|h1911:44 r2002:31 s310:52'
@@ -566,7 +566,13 @@ function Test-Scenes {
     $shift = foreach ($m in @(@(4, 0, 0, 0, 0), @(0, 0, 0, 4, 0)), @(@(4, 0, 0, 0, 0), @(0, 4, 0, 0, 0)), @(@(1, 0, 0, 0, 0), @(1, 0, 0, 4, 0)), @(@(0, 0, 0, 8, 0), @(0, 0, 0, 7, 1))) { $S::Shift([double[]]$m[0], [double[]]$m[1], 3) }
     Check ("$shift" -eq '4 0 0 4') "movement: energy that changes speaker: $shift"
     $r = $S::Rate($front, $quiet, $quiet, $null, $null, $null, (New-Series 300 0.05 100 110))
-    Check ($r -eq 'r1 s1 m2|m100:50' -and $S::Points($r) -eq 67 -and $S::Complete('h2 r1 m1|') -and $S::Complete('s1|') -and -not $S::Complete('h2 b1 r1|') -and -not $S::Complete('s1 nt|')) "movement rated, and Atmos results without it are not complete: $r"
+    Check ($r -eq 'r1 s1 m2|m100:50 p50-110:83' -and $S::Points($r) -eq 67 -and $S::Complete('h2 r1 m1|p0:5') -and $S::Complete('s1|p0:5') -and -not $S::Complete('s1|') -and -not $S::Complete('h2 b1 r1|p0:5') -and -not $S::Complete('s1 nt|p0:5')) "movement rated, and Atmos results without it are not complete: $r"
+
+    # best moments: every part above the average of the movie, with its length, strongest first; the levels kept on disk give the same result
+    $calm = New-Series 1200 0.1; $busy = New-Series 1200 0.05 200 260; for ($i = 600; $i -lt 780; $i++) { $busy[$i] = 0.1 }
+    $r = $S::Rate($calm, (New-Series 1200 0), $busy, $null, $null, $null); $pk = $S::Peak($r); $all = @($S::Scenes($r) | Where-Object { $_.Zone -eq 'p' })
+    $snd = New-Object MovieQualityChecker.Speakers+Sound; $snd.Front = $calm; $snd.Sides = New-Series 1200 0; $snd.Rear = $busy; $S::Keep('k|1|1', 2, $snd); $re = $S::Reload('k|1|1', 2)
+    Check (($all | ForEach-Object { "$($_.Start)+$($_.Length):$($_.Percent)" }) -join ' ' -eq '575+230:250 190+80:167' -and $pk.Start -eq 575 -and $S::Rate($re.Front, $re.Sides, $re.Rear, $re.Up, $re.Back, $re.All, $re.Moved) -eq $r -and $null -eq $S::Reload('k|1|1', 3)) "best moments: $r"
 
     # channel k of the decoded audio is the k-th object id: LFE 3 ignored, bed 8 up, object 10 at its height, first in front and then behind
     $meta = '  - ID: 10', '    samplePos: 0', '    pos: [0, 1, 0.5]', '  - ID: 3', '    samplePos: 0', '  - ID: 8', '    samplePos: 0', '  - ID: 10', '    samplePos: 48000', '    pos: [0, -1, 1]'
@@ -579,7 +585,7 @@ function Test-Scenes {
     Check ($P::Args('C:\x\mpc-hc64.exe', 'D:\a b.mkv', 7) -eq '"D:\a b.mkv" /start 7000' -and $P::Args('C:\x\vlc.exe', 'D:\a.mkv', 7) -eq '--start-time=7 "D:\a.mkv"' -and $null -eq $P::Args('C:\x\wmplayer.exe', 'D:\a.mkv', 7)) 'player arguments to start at a second'
 
     # end to end on a 7.1 file: front always, rear only between 20 and 30 s
-    $d = (New-Item -ItemType Directory "$Dir\sound").FullName
+    $d = (New-Item -ItemType Directory "$Dir\surround").FullName
     $expr = "aevalsrc=0.2*sin(2*PI*440*t)|0|0|0|0.3*sin(2*PI*600*t)*between(t\,20\,30)|0.3*sin(2*PI*700*t)*between(t\,20\,30)|0|0:c=7.1:s=48000:d=60"
     ffmpeg -v error -y -f lavfi -i $expr -c:a flac "$d\rear.mkv"
     if ($LASTEXITCODE) { throw 'ffmpeg: rear.mkv' }
@@ -594,7 +600,7 @@ function Test-Scenes {
     $rear = @($S::Scenes($film.Scenes) | Where-Object { $_.Zone -eq 'r' })
     Check ($el -ge 0 -and $rear.Count -eq 1 -and $rear[0].Start -eq 20) "7.1 file: rear scene at 20 s: $($film.Scenes) (${el}s)"
     $lv = Get-F 'lv'
-    Check ($lv.Columns.ContainsKey('prova') -and (Get-F 'sceneList').Items.Count -ge 1 -and $lv.SelectedItems.Count -eq 1) 'column added and scenes listed for the selected movie'
+    Check ($lv.Columns.ContainsKey('prova') -and $lv.Columns.ContainsKey('picco') -and (Get-F 'sceneList').Items.Count -ge 1 -and $lv.SelectedItems.Count -eq 1) 'column added and scenes listed for the selected movie'
     Check (@(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'MovieQualityChecker-*').Count -eq $before) 'temporary folder deleted'
 
     # the queue stays open: movies added while one is being analysed, each only once
@@ -618,6 +624,13 @@ function Test-Scenes {
     $click.Invoke((Get-F 'btnPause'), $none); $el = Step-Win { $null -eq (Get-F 'analysis') } 40; $done = Get-F 'soundDone'
     Call 'FindScenes' @(); $click.Invoke((Get-F 'btnPause'), $none); $click.Invoke((Get-F 'btnStop'), $none); $end = Step-Win { $null -eq (Get-F 'analysis') } 20
     Check ($held -eq -1 -and $label -eq 'Resume' -and $el -ge 0 -and $done -eq 1 -and $end -ge 0 -and (Get-F 'soundDone') -eq 0) "queue: Pause holds the movie, Resume ends it, Cancel works while paused ($held, $label, $el, $end)"
+    # time left: worked out after 5 seconds, then counted down, still while paused
+    function Set-F($n, $v) { $T.GetField($n, $fl).SetValue($w, $v) }
+    function Get-Left { Call 'ShowAnalysis' @(); ((Get-F 'soundText').Text -split "`n")[1] -replace '   .*' }
+    $S::Paused = $false; Set-F 'preparing' $null; Set-F 'soundNow' $film; Set-F 'analysed' 1; $l1 = Get-Left
+    Start-Sleep -Milliseconds 5200; $l2 = Get-Left; $S::Paused = $true; $null = Get-Left; $t1 = (Get-F 'soundWatch').Elapsed; Start-Sleep -Milliseconds 300; $null = Get-Left; $still = $t1 -eq (Get-F 'soundWatch').Elapsed
+    Set-F 'analysed' 50; $l3 = Get-Left; $S::Paused = $false; Set-F 'soundNow' $null
+    Check ($l1 -eq 'Time left: working it out...' -and $l2 -match '^Time left: about \d+ minutes$' -and $still -and $l3 -eq 'Time left: less than a minute') "queue: time left, without the pauses: $l1 | $l2 | $still | $l3"
     foreach ($i in $lv.Items) { $i.Selected = $false }
     Close-Win
 }

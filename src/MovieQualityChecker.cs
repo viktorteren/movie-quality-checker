@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.17.0")]
+[assembly: AssemblyVersion("0.7.19.0")]
 
 namespace MovieQualityChecker
 {
@@ -650,7 +650,7 @@ namespace MovieQualityChecker
         public static readonly KeyValuePair<string, int>[] DefaultColumns = "film:245 tipo:72 hdr:140 video:100 aspetto:115 ita:208 eng:208 rus:208 altre:100 tracce:95 durata:72 dim:82 cartella:200".Split(' ')
             .Select(c => new KeyValuePair<string, int>(c.Split(':')[0], int.Parse(c.Split(':')[1]))).ToArray();
         public static KeyValuePair<string, int>[] Columns = DefaultColumns;
-        public static readonly string[] BASE = { "film", "tipo", "altre", "video", "hdr", "aspetto", "tracce", "durata", "dim", "cartella", "prova" };
+        public static readonly string[] BASE = { "film", "tipo", "altre", "video", "hdr", "aspetto", "tracce", "durata", "dim", "cartella", "prova", "picco" };
         public static bool IsLang(string id) { return !BASE.Contains(id) && Regex.IsMatch(id, "^[a-z]{3}$"); }
         static void LoadColumns(XElement root)
         {
@@ -665,13 +665,14 @@ namespace MovieQualityChecker
             if (c.Count == 0) return;
             if (c.All(x => x.Key != "film")) c.Insert(0, DefaultColumns[0]);
             // Up to 0.6.7 the HDR and video columns came after the languages: moved once, unless the user has chosen another order. hdr="1": only HDR was moved
-            int moved = (int?)root.Attribute("hdr") ?? 0; if (moved < 2 && string.Join(" ", c.Select(x => x.Key).Where(x => !IsLang(x) && x != "prova").ToArray()) == (moved == 0 ? "film tipo altre video hdr dim cartella" : "film tipo hdr altre video dim cartella"))
+            int moved = (int?)root.Attribute("hdr") ?? 0; if (moved < 2 && string.Join(" ", c.Select(x => x.Key).Where(x => !IsLang(x) && x != "prova" && x != "picco").ToArray()) == (moved == 0 ? "film tipo altre video hdr dim cartella" : "film tipo hdr altre video dim cartella"))
             {
                 foreach (string id in new string[] { "video", "hdr" }) { KeyValuePair<string, int> col = c.First(x => x.Key == id); c.Remove(col); c.Insert(c.FindIndex(x => x.Key == "tipo") + 1, col); }
             }
             if (moved < 3 && c.All(x => x.Key != "durata")) { int at = c.FindIndex(x => x.Key == "dim"); c.Insert(at < 0 ? c.Count : at, DefaultColumns.First(x => x.Key == "durata")); }   // up to 0.7.3 there was no duration: added once
             if (moved < 4 && c.All(x => x.Key != "tracce")) { int at = c.FindIndex(x => x.Key == "altre"); c.Insert(at < 0 ? c.Count : at + 1, DefaultColumns.First(x => x.Key == "tracce")); }   // up to 0.7.5 there was no number of tracks
             if (moved < 5 && c.All(x => x.Key != "aspetto")) { int at = c.FindIndex(x => x.Key == "video"); c.Insert(at < 0 ? c.Count : at + 1, DefaultColumns.First(x => x.Key == "aspetto")); }   // up to 0.7.8 there was no aspect ratio
+            if (moved < 6 && c.Any(x => x.Key == "prova") && c.All(x => x.Key != "picco")) c.Insert(c.FindIndex(x => x.Key == "prova") + 1, new KeyValuePair<string, int>("picco", 165));   // up to 0.7.18 only the whole movie had a score
             Columns = c.ToArray();
         }
         // An index entry moved by the app stays in the index with its new path
@@ -767,7 +768,7 @@ namespace MovieQualityChecker
             lock (saving) try
             {
                 XElement r;
-                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 5), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), FindBars ? null : new XAttribute("nobars", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Has3D ? null : new XAttribute("no3d", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Seconds != 0 ? new XAttribute("s", Math.Round(e.Value.Seconds, 2)) : null, e.Value.Shape != null ? new XAttribute("a", e.Value.Shape) : null, e.Value.Real != null ? new XAttribute("r", e.Value.Real) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
+                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 6), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), FindBars ? null : new XAttribute("nobars", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Has3D ? null : new XAttribute("no3d", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Seconds != 0 ? new XAttribute("s", Math.Round(e.Value.Seconds, 2)) : null, e.Value.Shape != null ? new XAttribute("a", e.Value.Shape) : null, e.Value.Real != null ? new XAttribute("r", e.Value.Real) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
                     e.Value.Tracks.Select(t => new XElement("t", new XAttribute("l", t.Lang), new XAttribute("c", t.Codec), new XAttribute("p", t.Profile), new XAttribute("n", t.Title),
                         new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null, t.Set ? new XAttribute("u", 1) : null)))));
                 Directory.CreateDirectory(Path.GetDirectoryName(FILE));
@@ -1184,6 +1185,8 @@ namespace MovieQualityChecker
             }
             add(L.T("Other languages", "Altre lingue"), f => f.Others);
             add(L.T("Speaker test: score", "Prova impianto: punteggio"), f => string.IsNullOrEmpty(f.Scenes) ? "" : Speakers.Points(f.Scenes).ToString());
+            add(L.T("Speaker test: best moment", "Prova impianto: momento migliore"), f => { Speakers.Scene p = Speakers.Peak(f.Scenes); return p == null ? "" : p.Percent.ToString(); });
+            add(L.T("Speaker test: best moment, start", "Prova impianto: momento migliore, inizio"), f => { Speakers.Scene p = Speakers.Peak(f.Scenes); return p == null ? "" : TimeSpan.FromSeconds(p.Start).ToString(@"h\:mm\:ss"); });
             foreach (char z in "hbsrm") { char zone = z; add(L.T("Speaker test: ", "Prova impianto: ") + Speakers.ZoneName(zone).ToLower(), f => string.IsNullOrEmpty(f.Scenes) ? "" : Speakers.Rating(f.Scenes, zone)); }
             add(L.T("Lists", "Elenchi"), f => string.Join(" + ", Group.All.Where(g => g.Section != null && g.Match(f)).Select(g => g.Name).ToArray()));
             add(L.T("Missing %", "Manca %"), f => f.Incomplete ? Integrity.Percent(f.Gaps).ToString() : ""); add(L.T("Error", "Errore"), f => f.Err); add(L.T("Path", "Percorso"), f => f.FullPath);
@@ -1335,7 +1338,37 @@ namespace MovieQualityChecker
 
         // Sound per second: energy of each zone; Up, Back (the part of Up behind the listener) Moved (sounds that travel around the listener) and All only when the height is known
         public class Sound { public double[] Front, Sides, Rear, Up, Back, All, Moved; public string Note = ""; }
-        public class Scene { public char Zone; public int Start, Percent; public double Score; }
+        // The levels of every second are kept (about 150 KB for a movie), so that a new score does not need the movie again
+        // ponytail: never deleted, clean them when a movie leaves the index if they take too much space
+        static string Kept(string key, int stream)
+        {
+            using (var sha = System.Security.Cryptography.SHA1.Create()) return Path.Combine(Path.GetDirectoryName(Path.GetFullPath(Cache.FILE)), "sound", BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key + "|" + stream))).Replace("-", "") + ".gz");
+        }
+        public static void Keep(string key, int stream, Sound s)
+        {
+            if (s.Note != "") return;   // something was not measured
+            string file = Kept(key, stream); Directory.CreateDirectory(Path.GetDirectoryName(file));
+            using (BinaryWriter w = new BinaryWriter(new System.IO.Compression.GZipStream(File.Create(file + ".part"), System.IO.Compression.CompressionMode.Compress)))
+            {
+                w.Write(1); w.Write(s.Front.Length);
+                foreach (double[] a in new double[][] { s.Front, s.Sides, s.Rear, s.Up, s.Back, s.All, s.Moved }) { w.Write(a != null); if (a != null) foreach (double x in a) w.Write((float)x); }
+            }
+            File.Delete(file); File.Move(file + ".part", file);
+        }
+        public static Sound Reload(string key, int stream)
+        {
+            try
+            {
+                using (BinaryReader r = new BinaryReader(new System.IO.Compression.GZipStream(File.OpenRead(Kept(key, stream)), System.IO.Compression.CompressionMode.Decompress)))
+                {
+                    if (r.ReadInt32() != 1) return null;
+                    int n = r.ReadInt32(); Func<double[]> next = () => { if (!r.ReadBoolean()) return null; double[] a = new double[n]; for (int i = 0; i < n; i++) a[i] = r.ReadSingle(); return a; };
+                    return new Sound { Front = next(), Sides = next(), Rear = next(), Up = next(), Back = next(), All = next(), Moved = next() };
+                }
+            }
+            catch { return null; }   // none, or damaged: measured again
+        }
+        public class Scene { public char Zone; public int Start, Percent, Length; public double Score; }
 
         public static Track Pick(IEnumerable<Track> tracks)
         {
@@ -1344,7 +1377,7 @@ namespace MovieQualityChecker
 
         static double Db(double e) { return e > 0 ? 10 * Math.Log10(e) : -200; }
 
-        // Result as "h4 b2 r3 s5|h1911:44 r2002:31": ratings, then zone, start second and percent of each scene. h height, b rear height, r rear, s sides, m movement
+        // Result as "h4 b2 r3 s5|h1911:44 r2002:31": ratings, then zone, start second and percent of each scene. h height, b rear height, r rear, s sides, m movement. p735-310:200: best moments, with their length in seconds and a score instead of the percent
         public static string Rate(double[] front, double[] sides, double[] rear, double[] up, double[] back, double[] all, double[] moved = null)
         {
             int n = front.Length;
@@ -1355,6 +1388,7 @@ namespace MovieQualityChecker
             if (rear != null) zones.Add(Tuple.Create('r', rear, total));
             if (sides != null) zones.Add(Tuple.Create('s', sides, total));
             if (moved != null) zones.Add(Tuple.Create('m', moved, height ? all : total));
+            double[] sum3 = new double[n + 1];   // running total of the strength of every second
             List<string> ratings = new List<string>(); List<Scene> found = new List<Scene>();
             foreach (var z in zones)
             {
@@ -1367,6 +1401,7 @@ namespace MovieQualityChecker
                 }
                 double pct = heard == 0 ? 0 : 100.0 * active / heard;
                 ratings.Add(z.Item1.ToString() + (1 + THRESHOLDS.Count(x => pct >= x)));
+                if (z.Item1 != 'b') for (int i = 0; i < n; i++) if (of[i] > 0) sum3[i + 1] += Weight(z.Item1) * Math.Min(1, e[i] / of[i]) * Math.Max(0, Math.Min(1, (Db(e[i]) + 55) / 25));
                 for (int start = 0; start == 0 || start + 10 <= n; start += 5)
                 {
                     double score = 0, zone = 0, sum = 0;
@@ -1379,6 +1414,18 @@ namespace MovieQualityChecker
                     if (score / 10 >= 0.05 && zone / sum >= 0.01) found.Add(new Scene { Zone = z.Item1, Start = start, Score = score / 10, Percent = (int)Math.Round(100 * zone / sum) });
                 }
             }
+            for (int i = 0; i < n; i++) sum3[i + 1] += sum3[i];
+            // best moments: where a whole minute is well above the average of this movie (tried on Ready Player One: the opening and the race). Minutes that touch are one moment
+            int len = Math.Min(n, 60); double[] minute = Enumerable.Range(0, (n - len) / 5 + 1).Select(i => (sum3[i * 5 + len] - sum3[i * 5]) / len).ToArray();
+            double mean = sum3[n] / n, limit = Math.Min(minute.Max(), mean + Math.Sqrt(minute.Average(m => (m - mean) * (m - mean))));
+            List<Scene> peaks = new List<Scene>();
+            for (int i = 0; i < minute.Length; i++)
+            {
+                if (minute[i] < limit) continue;
+                Scene last = peaks.LastOrDefault(); int start = i * 5;
+                if (last == null || start > last.Start + last.Length) peaks.Add(last = new Scene { Zone = 'p', Start = start });
+                last.Length = start + len - last.Start; last.Score = Math.Max(last.Score, minute[i]);
+            }
             // how many scenes of each zone, and at least a minute between two of the same zone
             Dictionary<char, int> left = new Dictionary<char, int>();
             if (height) { left['h'] = left['b'] = 4; left['r'] = 3; left['s'] = rear != null ? 3 : 6; }
@@ -1387,17 +1434,21 @@ namespace MovieQualityChecker
             List<Scene> chosen = new List<Scene>();
             foreach (Scene s in found.OrderByDescending(x => x.Score))
                 if (left[s.Zone] > 0 && chosen.All(c => c.Zone != s.Zone || Math.Abs(c.Start - s.Start) >= 60)) { chosen.Add(s); left[s.Zone]--; }
-            return string.Join(" ", ratings.ToArray()) + "|" + string.Join(" ", chosen.OrderBy(s => "hbrsm".IndexOf(s.Zone)).ThenByDescending(s => s.Score).Select(s => s.Zone.ToString() + s.Start + ":" + s.Percent).ToArray());
+            foreach (Scene p in peaks.OrderByDescending(p => p.Score).Take(10)) { p.Percent = (int)Math.Round(500 * p.Score); chosen.Add(p); }
+            return string.Join(" ", ratings.ToArray()) + "|" + string.Join(" ", chosen.OrderBy(s => "hbrsmp".IndexOf(s.Zone)).ThenByDescending(s => s.Score).Select(s => s.Zone.ToString() + s.Start + (s.Length > 0 ? "-" + s.Length : "") + ":" + s.Percent).ToArray());
         }
 
         static IEnumerable<Match> Ratings(string result) { return Regex.Matches((result ?? "").Split('|')[0], @"\b([hbrsm])([1-5])\b").Cast<Match>(); }
         public static List<Scene> Scenes(string result)
         {
-            return Regex.Matches((result ?? "").Split('|').Last(), @"([hbrsm])(\d+):(\d+)").Cast<Match>().Select(m => new Scene { Zone = m.Groups[1].Value[0], Start = int.Parse(m.Groups[2].Value), Percent = int.Parse(m.Groups[3].Value) }).ToList();
+            return Regex.Matches((result ?? "").Split('|').Last(), @"([hbrsmp])(\d+)(?:-(\d+))?:(\d+)").Cast<Match>().Select(m => new Scene { Zone = m.Groups[1].Value[0], Start = int.Parse(m.Groups[2].Value), Length = m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0, Percent = int.Parse(m.Groups[4].Value) }).ToList();
         }
-        public static string ZoneName(char z) { return z == 'h' ? L.T("Height", "Alto") : z == 'b' ? L.T("Rear height", "Alto dietro") : z == 'r' ? L.T("Rear", "Dietro") : z == 'm' ? L.T("Movement", "Movimento") : L.T("Sides", "Lati"); }
+        public static string ZoneName(char z) { return z == 'h' ? L.T("Height", "Alto") : z == 'b' ? L.T("Rear height", "Alto dietro") : z == 'r' ? L.T("Rear", "Dietro") : z == 'm' ? L.T("Movement", "Movimento") : z == 'p' ? L.T("Best moment", "Momento migliore") : L.T("Sides", "Lati"); }
         // false if something was not measured: results of older versions, or height skipped for a missing program or little space
-        public static bool Complete(string result) { return !string.IsNullOrEmpty(result) && !Regex.IsMatch(result, @" n[td]\|") && (!result.StartsWith("h") || Rating(result, 'm') != null); }
+        public static bool Complete(string result) { return !string.IsNullOrEmpty(result) && !Regex.IsMatch(result, @" n[td]\|") && (!result.StartsWith("h") || Rating(result, 'm') != null) && Peak(result) != null; }
+        // The best moment to test the speakers, null if never looked for. Its Percent is the score of its best minute
+        public static Scene Peak(string result) { return Scenes(result).FirstOrDefault(s => s.Zone == 'p'); }
+        static int Weight(char zone) { return zone == 'h' || zone == 'm' ? 2 : 1; }
         public static string Rating(string result, char zone) { return Ratings(result).Where(m => m.Groups[1].Value[0] == zone).Select(m => m.Groups[2].Value).FirstOrDefault(); }
         public static string Summary(string result) { return string.Join("  ", Ratings(result).Select(m => ZoneName(m.Groups[1].Value[0]) + " " + m.Groups[2].Value).ToArray()); }
         // Score to sort by, no fixed maximum: for each zone, how much of the movie uses it (1 to 5) times the average percent of its three best scenes; height and movement count double.
@@ -1408,7 +1459,7 @@ namespace MovieQualityChecker
             return (int)Math.Round(Ratings(result).Where(m => m.Groups[1].Value != "b").Sum(m =>
             {
                 char zone = m.Groups[1].Value[0];
-                return (zone == 'h' || zone == 'm' ? 2 : 1) * int.Parse(m.Groups[2].Value) * scenes.Where(x => x.Zone == zone).Select(x => x.Percent).OrderByDescending(p => p).Take(3).Sum() / 3.0;
+                return Weight(zone) * int.Parse(m.Groups[2].Value) * scenes.Where(x => x.Zone == zone).Select(x => x.Percent).OrderByDescending(p => p).Take(3).Sum() / 3.0;
             }));
         }
 
@@ -1793,7 +1844,7 @@ namespace MovieQualityChecker
             right.Dock = DockStyle.Fill; right.FixedPanel = FixedPanel.Panel2;
             Panel info = new Panel { Dock = DockStyle.Bottom, Height = Cache.InfoHeight };
             txtInfo.Dock = DockStyle.Fill;
-            foreach (string c in new string[] { L.T("Time", "Minuto") + ":80", L.T("Where", "Dove") + ":100", L.T("From there", "Da l\u00ec") + ":90" }) sceneList.Columns.Add(c.Split(':')[0], int.Parse(c.Split(':')[1]));
+            foreach (string c in new string[] { L.T("Time", "Minuto") + ":80", L.T("Where", "Dove") + ":185", L.T("From there", "Da l\u00ec") + ":90" }) sceneList.Columns.Add(c.Split(':')[0], int.Parse(c.Split(':')[1]));
             sceneList.Font = new Font("Segoe UI", 9.5f);
             sceneList.MouseDoubleClick += (s, e) => PlayScene();
             sceneList.ColumnClick += (s, e) => { if (sceneCol == e.Column) sceneAsc = !sceneAsc; else { sceneCol = e.Column; sceneAsc = e.Column != 2; } SortScenes(); };
@@ -2019,6 +2070,7 @@ namespace MovieQualityChecker
                 case "dim": return L.T("Size", "Dimensione");
                 case "cartella": return L.T("Folder", "Cartella");
                 case "prova": return L.T("Speaker test", "Prova impianto");
+                case "picco": return L.T("Best moments", "Momenti migliori");
                 case "ita": return L.T("Italian", "Italiano");
                 case "eng": return L.T("English", "Inglese");
                 case "rus": return L.T("Russian", "Russo");
@@ -2062,6 +2114,7 @@ namespace MovieQualityChecker
                 case "tipo": return Array.IndexOf(KINDS, f.Kind) * 10000000L + f.Video;   // best type first, then bitrate
                 case "cartella": return f.Dir.ToLowerInvariant();
                 case "prova": return string.IsNullOrEmpty(f.Scenes) ? -1 : Speakers.Points(f.Scenes);
+                case "picco": Speakers.Scene peak = Speakers.Peak(f.Scenes); return peak != null ? peak.Percent : string.IsNullOrEmpty(f.Scenes) ? -2 : -1;
                 default: Track best = f.Best(id); return best == null ? -1L : best.Rank;
             }
         }
@@ -2075,6 +2128,8 @@ namespace MovieQualityChecker
             {
                 case "film": c.Text = f.Name; if (f.NameLies || !string.IsNullOrEmpty(f.Gaps)) color = Color.DarkRed; break;
                 case "prova": c.Text = string.IsNullOrEmpty(f.Scenes) ? "-" : Speakers.Points(f.Scenes) + (Speakers.Complete(f.Scenes) ? "" : " ?") + "   (" + Speakers.Summary(f.Scenes) + ")"; if (c.Text == "-") color = Color.Silver; break;
+                case "picco":
+                    Speakers.Scene top = Speakers.Peak(f.Scenes); c.Text = top != null ? top.Percent + L.T("   at ", "   a ") + TimeSpan.FromSeconds(top.Start).ToString(@"h\:mm\:ss") + "   (" + Speakers.Scenes(f.Scenes).Count(x => x.Zone == 'p') + ")" : string.IsNullOrEmpty(f.Scenes) ? "-" : "?"; if (top == null) color = Color.Silver; break;
                 case "altre":
                     string others = f.Describe(f.OthersBut(shown));
                     c.Text = f.Err ?? others; if (f.Err != null) color = Color.DarkRed; else if (others.Contains("Atmos")) color = Color.RoyalBlue; break;
@@ -2106,7 +2161,7 @@ namespace MovieQualityChecker
         // Columns to show now: the saved layout minus the ones this list does not need
         void ShowColumns()
         {
-            var want = Cache.Columns.Where(c => !(cur.ForAudio && (c.Key == "video" || c.Key == "hdr" || c.Key == "aspetto" || c.Key == "tipo" || c.Key == "prova")) && (langCols || !Cache.IsLang(c.Key))).ToList();
+            var want = Cache.Columns.Where(c => !(cur.ForAudio && (c.Key == "video" || c.Key == "hdr" || c.Key == "aspetto" || c.Key == "tipo" || c.Key == "prova" || c.Key == "picco")) && (langCols || !Cache.IsLang(c.Key))).ToList();
             if (lv.Columns.Cast<ColumnHeader>().Select(h => h.Name + ":" + h.Width + ":" + h.DisplayIndex).SequenceEqual(want.Select((c, i) => c.Key + ":" + (c.Value + Extra(c.Key)) + ":" + i))) return;
             laying = true; lv.Columns.Clear();
             foreach (var c in want) lv.Columns.Add(Title(c.Key), c.Value + Extra(c.Key), c.Key == "video" || c.Key == "tracce" || c.Key == "durata" || c.Key == "dim" ? HorizontalAlignment.Right : HorizontalAlignment.Left).Name = c.Key;
@@ -2313,7 +2368,8 @@ namespace MovieQualityChecker
                     Scanner.Read(now, probe, false);   // the stream numbers are not in the index
                     Track t = Speakers.Pick(now.Tracks);
                     if (now.Err != null || t == null) throw new IOException(now.Err ?? L.T("no track with 6 or more channels", "nessuna traccia con 6 o pi\u00f9 canali"));
-                    Speakers.Sound s = Speakers.Measure(ffmpeg, probe, Tools.Find("truehdd", here), now.Probe, t.Stream, t.Atmos && t.Codec == "truehd", now.Seconds, p => analysed = p);
+                    Speakers.Sound s = Speakers.Complete(q.Scenes) ? null : Speakers.Reload(q.Key, t.Stream);
+                    if (s == null) { s = Speakers.Measure(ffmpeg, probe, Tools.Find("truehdd", here), now.Probe, t.Stream, t.Atmos && t.Codec == "truehd", now.Seconds, p => analysed = p); try { Speakers.Keep(q.Key, t.Stream, s); } catch { } }
                     if (s.Note == "nd") soundNoSpace = true;
                     string result = Speakers.Rate(s.Front, s.Sides, s.Rear, s.Up, s.Back, s.All, s.Moved).Replace("|", (s.Note == "" ? "" : " " + s.Note) + "|");
                     bool first = !Cache.AnyScenes();
@@ -2332,7 +2388,7 @@ namespace MovieQualityChecker
             if (first && Cache.Columns.All(c => c.Key != "prova"))
             {
                 // next to the name, where it is seen without scrolling
-                List<KeyValuePair<string, int>> cols = Cache.Columns.ToList(); cols.Insert(cols.FindIndex(c => c.Key == "film") + 1, new KeyValuePair<string, int>("prova", 410));
+                List<KeyValuePair<string, int>> cols = Cache.Columns.ToList(); cols.Insert(cols.FindIndex(c => c.Key == "film") + 1, new KeyValuePair<string, int>("prova", 410)); if (cols.All(c => c.Key != "picco")) cols.Insert(cols.FindIndex(c => c.Key == "prova") + 1, new KeyValuePair<string, int>("picco", 165));
                 Cache.Columns = cols.ToArray();
             }
             Cache.Save(); Rebuild();
@@ -2348,6 +2404,17 @@ namespace MovieQualityChecker
                 + (soundFailed == null ? "" : L.T("  Not analysed: ", "  Non analizzato: ") + soundFailed);
         }
 
+        // Time left for the movie being analysed, worked out at every new percent and then counted down; the pauses do not count
+        readonly Stopwatch soundWatch = new Stopwatch(); Film timed; int timedAt; double timeLeft, timeAt;
+        string SoundLeft(Film now)
+        {
+            if (now != timed) { timed = now; timedAt = 0; soundWatch.Reset(); }
+            if (Speakers.Paused) soundWatch.Stop(); else soundWatch.Start();
+            double gone = soundWatch.Elapsed.TotalSeconds; int p = analysed;
+            if (p != timedAt && gone > 5) { timedAt = p; timeAt = gone; timeLeft = gone * (100 - p) / Math.Max(1, p); }
+            return L.T("Time left: ", "Tempo rimanente: ") + (timedAt == 0 ? L.T("working it out...", "lo sto calcolando...") : TrackWindow.TimeLeft(Math.Max(0, timeLeft - gone + timeAt)));
+        }
+
         void ShowAnalysis()
         {
             string[] waiting; lock (soundQueue) waiting = soundQueue.Select(f => f.Name).ToArray();
@@ -2356,7 +2423,7 @@ namespace MovieQualityChecker
             if (Speakers.Paused) text = L.T("Paused. ", "In pausa. ") + text;
             btnPause.Text = Speakers.Paused ? L.T("Resume", "Riprendi") : L.T("Pause", "Pausa"); btnStop.Text = waiting.Length > 0 ? L.T("Cancel all", "Annulla tutto") : L.T("Cancel", "Annulla");
             if (text != null && !Busy) lblStatus.Text = text;
-            soundText.Text = text + "   (" + (DateTime.Now - analysisStart).ToString(@"h\:mm\:ss") + ")\n"
+            soundText.Text = text + "   (" + (DateTime.Now - analysisStart).ToString(@"h\:mm\:ss") + ")\n" + (preparing != null || now == null ? "" : SoundLeft(now) + (waiting.Length > 0 ? L.T(" for this movie", " per questo film") : "") + "   ")
                 + (waiting.Length > 0 ? L.T("Queue: ", "In coda: ") + string.Join("; ", waiting) : L.T("The scenes will appear at the bottom right when the movie is done. Right-click other movies to add them to the queue.", "Le scene compaiono in basso a destra quando il film \u00e8 finito. Clic destro su altri film per metterli in coda."));
             soundProg.Style = analysed == 0 ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous; soundProg.Value = Math.Max(0, Math.Min(100, analysed));
         }
@@ -2369,8 +2436,8 @@ namespace MovieQualityChecker
             sceneList.Tag = key; sceneList.Items.Clear();
             if (!show) return;
             sceneHead.Text = L.T("Score ", "Punteggio ") + Speakers.Points(f.Scenes) + ":  " + Speakers.Summary(f.Scenes) + L.T("  (1 to 5)\nHow much the movie uses those speakers, not how good yours are.", "  (da 1 a 5)\nQuanto il film usa quei diffusori, non quanto sono buoni i tuoi.");
-            foreach (Speakers.Scene s in Speakers.Scenes(f.Scenes))
-                sceneList.Items.Add(new ListViewItem(new string[] { TimeSpan.FromSeconds(s.Start).ToString(@"h\:mm\:ss"), Speakers.ZoneName(s.Zone), s.Percent + "%" }) { Tag = s });
+            foreach (Speakers.Scene s in Speakers.Scenes(f.Scenes).OrderByDescending(x => x.Zone == 'p'))
+                sceneList.Items.Add(new ListViewItem(new string[] { TimeSpan.FromSeconds(s.Start).ToString(@"h\:mm\:ss"), Speakers.ZoneName(s.Zone) + (s.Length > 0 ? "  (" + TimeSpan.FromSeconds(s.Length).ToString(@"m\:ss") + ")" : ""), s.Percent + (s.Zone == 'p' ? "" : "%") }) { Tag = s });
             SortScenes();
         }
 
@@ -2405,8 +2472,8 @@ namespace MovieQualityChecker
             if (!string.IsNullOrEmpty(s[0].Gaps))
                 sb.AppendLine(string.Format(L.T("Incomplete: about {0}% of the file is missing or empty.  [{1}]\r\nThe download or the copy probably did not finish: get the file again.", "Incompleto: manca o \u00e8 vuoto circa il {0}% del file.  [{1}]\r\nProbabilmente il download o la copia non sono finiti: riprendi il file."), Integrity.Percent(s[0].Gaps), s[0].Gaps));
             Track tested = string.IsNullOrEmpty(s[0].Scenes) || s[0].Scenes.StartsWith("h") ? null : Speakers.Pick(s[0].Tracks);
-            if (!string.IsNullOrEmpty(s[0].Scenes) && s[0].Scenes.StartsWith("h") && !Speakers.Complete(s[0].Scenes))
-                sb.AppendLine(L.T("Movement not measured yet, the score is partial: find the scenes again to complete it.", "Movimento non ancora misurato, il punteggio \u00e8 parziale: ripeti la ricerca delle scene per completarlo."));
+            if (!string.IsNullOrEmpty(s[0].Scenes) && Speakers.Peak(s[0].Scenes) == null)
+                sb.AppendLine(L.T("Best moments not looked for yet: find the scenes again to complete the test.", "Momenti migliori non ancora cercati: ripeti la ricerca delle scene per completare la prova."));
             if (tested != null && tested.Is3D)
                 sb.AppendLine(s[0].Scenes.Contains(" nt|") ? L.T("Height and movement not rated: truehdd was missing.", "Alto e movimento non valutati: mancava truehdd.")
                     : tested.Atmos && tested.Codec == "truehd" ? L.T("Height could not be read from this file.", "Non \u00e8 stato possibile leggere l'alto da questo file.")
