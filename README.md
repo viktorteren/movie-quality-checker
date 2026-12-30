@@ -31,6 +31,7 @@ The executable is not signed, so Windows may show a warning the first time. If y
 - **Self-updating index:** a moved or renamed video is recognised by size and date, without reading it again.
 - **Your columns:** right-click, then "Columns", to remove them or add one for each language found; drag the headers to reorder them. Sort by duration to spot two copies of the same movie, by number of audio tracks to find the ones worth cleaning up, or by aspect ratio.
 - **Search:** at the bottom, by name, with several words in any order (Ctrl+F).
+- **Export:** saves the list you are looking at as a CSV sheet for Excel, with one value per column.
 - **Excluded folders:** right-click a subfolder to leave it out of the index, or to bring it back.
 - **Playback:** double-click, or drag into MPC-BE; without MPC-BE the default player opens. On Windows the app tells you when that player may not pass Atmos or DTS:X on to your soundbar or receiver.
 - **Languages:** English, or Italian if that is the system language. Change it in the Options menu.

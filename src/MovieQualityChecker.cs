@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.14.0")]
+[assembly: AssemblyVersion("0.7.15.0")]
 
 namespace MovieQualityChecker
 {
@@ -161,11 +161,12 @@ namespace MovieQualityChecker
                 }
             }
         }
+        public string Format { get { return Atmos ? "Atmos " + CodecName : DtsX ? "DTS:X" : CodecName; } }
         public string Label
         {
             get
             {
-                string s = (Atmos ? "Atmos " + CodecName : DtsX ? "DTS:X" : CodecName) + " " + Layout + (Kbps > 0 ? " (" + (Measured ? "~ " : "") + Kbps + " kbps)" : "");
+                string s = Format + " " + Layout + (Kbps > 0 ? " (" + (Measured ? "~ " : "") + Kbps + " kbps)" : "");
                 return Guessed ? s + " ?" : s;
             }
         }
@@ -1159,17 +1160,34 @@ namespace MovieQualityChecker
             return r;
         }
 
+        // One value per column, so a spreadsheet can sort and filter. Excel would turn 16:9 into a time and 5.1 or 8.1, in some languages, into a date: hence 16x9, "5.1 ch", "DV 8.1"
         public static void WriteCsv(string file, IEnumerable<Film> films)
         {
-            Func<string, string> q = s => "\"" + (s ?? "").Replace("\"", "\"\"") + "\"";
-            Func<Track, string> l = t => t == null ? "" : t.Label;
-            StringBuilder sb = new StringBuilder(L.T("Lists;Movie;Type;Italian;English;Russian;Other languages;Video Mbps;HDR;GB;Path;Error;Peak nit\r\n", "Elenchi;Film;Tipo;Italiano;Inglese;Russo;Altre lingue;Video Mbps;HDR;GB;Percorso;Errore;Picco nit\r\n"));
-            sb.Insert(sb.Length - 2, L.T(";Missing %", ";Manca %"));
-            foreach (Film f in films)
-                sb.AppendLine(string.Join(";", new string[] {
-                    string.Join(" + ", Group.All.Where(g => g.Section != null && g.Match(f)).Select(g => g.Name).ToArray()), f.Name, f.Kind,
-                    l(f.Best("ita")), l(f.Best("eng")), l(f.Best("rus")), f.Others, f.Video > 0 ? (f.Video / 1000.0).ToString("0.0") : "", f.IsAudio || f.Err != null ? "" : f.HdrLabel, (f.Size / 1073741824.0).ToString("0.0"), f.FullPath, f.Err, f.PeakNits > 0 ? f.PeakNits.ToString() : "", string.IsNullOrEmpty(f.Gaps) ? "" : Integrity.Percent(f.Gaps).ToString() }.Select(q).ToArray()));
-            File.WriteAllText(file, sb.ToString(), new UTF8Encoding(true));
+            List<KeyValuePair<string, Func<Film, string>>> columns = new List<KeyValuePair<string, Func<Film, string>>>();
+            Action<string, Func<Film, string>> add = (title, value) => columns.Add(new KeyValuePair<string, Func<Film, string>>(title, value));
+            Action<string, Func<Film, string>> video = (title, value) => add(title, f => f.IsAudio || f.Err != null ? "" : value(f));
+            Func<double, string> number = n => n > 0 ? n.ToString("0.00") : ""; Func<string, string> size = s => s == null ? "" : new Film { Shape = s }.RatioLabel.Split('(').Last().TrimEnd(')').Replace(':', 'x');
+            Func<Film, string> real = f => f.BarsUnknown ? null : string.IsNullOrEmpty(f.Real) ? f.Shape : f.Real;   // null: black bars not checked
+            add(L.T("Movie", "Film"), f => f.Name); add(L.T("Type", "Tipo"), f => f.Kind); add("GB", f => (f.Size / 1073741824.0).ToString("0.0"));
+            add(L.T("Duration", "Durata"), f => f.Seconds > 0 ? TimeSpan.FromSeconds(f.Seconds).ToString(@"h\:mm\:ss") : "");
+            video("Video Mbps", f => f.Video > 0 ? (f.Video / 1000.0).ToString("0.0") : ""); video("HDR", f => f.Hdr);
+            video("Dolby Vision", f => f.Dv == "" ? "" : "DV " + f.Dv); video(L.T("Dolby Vision layer", "Livello Dolby Vision"), f => f.El); video(L.T("Peak nit", "Picco nit"), f => f.PeakNits > 0 ? f.PeakNits.ToString() : "");
+            video("Aspect ratio", f => number(f.Ratio)); video(L.T("Format", "Formato"), f => f.Ratio > 0 ? size(f.Shape) : "");
+            video(L.T("Black bars", "Bande nere"), f => f.BarsUnknown ? "?" : string.IsNullOrEmpty(f.Real) ? "no" : L.T("yes", "s\u00ec"));
+            video(L.T("Real aspect ratio", "Aspect ratio vero"), f => number(new Film { Shape = real(f) }.Ratio)); video(L.T("Real format", "Formato vero"), f => f.Ratio > 0 ? size(real(f)) : "");
+            add(L.T("Audio tracks", "Tracce audio"), f => f.Tracks.Count == 0 ? "" : f.Tracks.Count.ToString());
+            foreach (string[] l in new string[][] { new string[] { "ita", L.T("Italian", "Italiano") }, new string[] { "eng", L.T("English", "Inglese") }, new string[] { "rus", L.T("Russian", "Russo") } })
+            {
+                string code = l[0]; Action<string, Func<Track, string>> track = (title, value) => add(title, f => { Track t = f.Best(code); return t == null ? "" : value(t); });
+                track(l[1], t => t.Format + (t.Guessed ? " ?" : "")); track(l[1] + L.T(", channels", ", canali"), t => t.Layout.Contains(".") ? t.Layout + " ch" : t.Layout);
+                track(l[1] + ", kbps", t => t.Kbps > 0 ? t.Kbps.ToString() : ""); track(l[1] + L.T(", quality", ", qualit\u00e0"), t => t.Quality);
+            }
+            add(L.T("Other languages", "Altre lingue"), f => f.Others);
+            foreach (char z in "hbsr") { char zone = z; add(L.T("Speaker test: ", "Prova impianto: ") + Speakers.ZoneName(zone).ToLower(), f => string.IsNullOrEmpty(f.Scenes) ? "" : Speakers.Rating(f.Scenes, zone)); }
+            add(L.T("Lists", "Elenchi"), f => string.Join(" + ", Group.All.Where(g => g.Section != null && g.Match(f)).Select(g => g.Name).ToArray()));
+            add(L.T("Missing %", "Manca %"), f => f.Incomplete ? Integrity.Percent(f.Gaps).ToString() : ""); add(L.T("Error", "Errore"), f => f.Err); add(L.T("Path", "Percorso"), f => f.FullPath);
+            Func<IEnumerable<string>, string> line = values => string.Join(";", values.Select(s => "\"" + (s ?? "").Replace("\"", "\"\"") + "\"").ToArray()) + "\r\n";
+            File.WriteAllText(file, line(columns.Select(c => c.Key)) + string.Concat(films.Select(f => line(columns.Select(c => c.Value(f)))).ToArray()), new UTF8Encoding(true));
         }
     }
 
@@ -1375,6 +1393,7 @@ namespace MovieQualityChecker
             return Regex.Matches((result ?? "").Split('|').Last(), @"([hbrs])(\d+):(\d+)").Cast<Match>().Select(m => new Scene { Zone = m.Groups[1].Value[0], Start = int.Parse(m.Groups[2].Value), Percent = int.Parse(m.Groups[3].Value) }).ToList();
         }
         public static string ZoneName(char z) { return z == 'h' ? L.T("Height", "Alto") : z == 'b' ? L.T("Rear height", "Alto dietro") : z == 'r' ? L.T("Rear", "Dietro") : L.T("Sides", "Lati"); }
+        public static string Rating(string result, char zone) { return Ratings(result).Where(m => m.Groups[1].Value[0] == zone).Select(m => m.Groups[2].Value).FirstOrDefault(); }
         public static string Summary(string result) { return string.Join("  ", Ratings(result).Select(m => ZoneName(m.Groups[1].Value[0]) + " " + m.Groups[2].Value).ToArray()); }
         public static int Points(string result) { return Ratings(result).Where(m => m.Groups[1].Value != "b").Sum(   // rear height is already part of the height, and older results do not have it
             m => int.Parse(m.Groups[2].Value)); }
