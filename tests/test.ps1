@@ -25,7 +25,7 @@ if (-not $reopened) {
 [void][Reflection.Assembly]::LoadFrom($Exe)
 [MovieQualityChecker.Cache]::Load()
 $Sc = [MovieQualityChecker.Scanner]; $Ca = [MovieQualityChecker.Cache]; $Lg = [MovieQualityChecker.L]; $pr = $Sc::FindProbe($PSScriptRoot); $fl = [Reflection.BindingFlags]'Instance,NonPublic'
-$R = "$Dir\film"; $script:fail = 0
+$R = "$Dir\film"; $script:fail = 0; [MovieQualityChecker.MainForm]::CheckBars = $false   # it would keep in use the files that the tests move
 
 function New-Win { $script:w = New-Object MovieQualityChecker.MainForm($pr, [string[]]@()); $script:T = $w.GetType(); $null = $w.Handle; [void][Windows.Forms.Control].GetMethod('CreateControl', $fl, $null, [Type[]]@([bool]), $null).Invoke($w, @($true)) }
 function Get-F($n) { , $T.GetField($n, $fl).GetValue($w) }
@@ -113,9 +113,9 @@ function Test-Pure {
     Check ($Ca::Roots.Count -eq 1 -and $Ca::Roots[0] -eq "$Dir\old" -and ([xml][IO.File]::ReadAllText($env:MQC_CACHE)).cache.last -eq $legacy) 'old cache.xml loads in English and keeps its value'
 
     # choices survive Save and Load
-    $Ca::Lang = 'it'; $Ca::Advice = $false; $Ca::InfoHeight = 320; $Ca::Save(); $Ca::Lang = ''; $Ca::Advice = $true; $Ca::InfoHeight = 150; $Ca::Load()
-    Check ($Ca::Lang -eq 'it' -and $Lg::It -and -not $Ca::Advice -and $Ca::InfoHeight -eq 320) "language, `"don't show again`" and details height survive Save and Load"
-    $Ca::Lang = 'en'; $Ca::Advice = $true; $Ca::Save(); $Ca::Load()
+    $Ca::Lang = 'it'; $Ca::Advice = $Ca::FindBars = $false; $Ca::InfoHeight = 320; $Ca::Save(); $Ca::Lang = ''; $Ca::Advice = $Ca::FindBars = $true; $Ca::InfoHeight = 150; $Ca::Load()
+    Check ($Ca::Lang -eq 'it' -and $Lg::It -and -not $Ca::Advice -and -not $Ca::FindBars -and $Ca::InfoHeight -eq 320) "language, `"don't show again`" and details height survive Save and Load"
+    $Ca::Lang = 'en'; $Ca::Advice = $Ca::FindBars = $true; $Ca::Save(); $Ca::Load()
     Check (-not $Lg::It -and $Ca::Advice) 'back to English with the advice on'
     foreach ($root in @($Ca::Roots)) { $Ca::Remove($root) }
 
@@ -314,7 +314,7 @@ function Test-Watch {
     Check (-not $lv.Columns.ContainsKey('rus') -and (Get-Cell 'altre') -like 'rus:*') 'Russian column removed: the track moves to Other languages'
     Call 'ToggleColumn' @('fra')
     Check ($lv.Columns.ContainsKey('fra') -and $lv.Columns['fra'].Text -eq 'French' -and (Get-Cell 'fra') -like 'DD*') 'French column added (code fre), English name'
-    Check ((Get-Cell 'aspetto') -match '^1[.,]33 \(4:3\)$') "aspect ratio in the list: $(Get-Cell 'aspetto')"
+    Check ((Get-Cell 'aspetto') -match '^1[.,]33 \(4:3\)  \?$') "aspect ratio in the list: $(Get-Cell 'aspetto')"
     $lv.Columns['hdr'].DisplayIndex = 1; Call 'SaveOrder' @()
     $layout = ($Ca::Columns | ForEach-Object { $_.Key }) -join ' '
     Check ($layout -eq 'film hdr tipo video aspetto ita eng fra altre tracce durata dim cartella') "columns reordered: $layout"
@@ -358,10 +358,10 @@ function Test-Watch {
     ffmpeg -v error -y -f lavfi -i testsrc2=size=320x136:rate=10 -f lavfi -i sine -vf pad=320:180:0:22 -g 5 -t 10 -c:v mpeg4 -c:a ac3 "$R\C\bars.mkv"; $size = (Get-Item "$R\C\bars.mkv").Length
     Call 'AddToIndex' @([string[]]@("$R\C\bars.mkv"), $null, $false); $null = Step-Win { (Get-Names) -like '*bars.mkv*' -and $null -eq (Get-F 'worker') }; $lv = Get-F 'lv'; $item = (Get-F 'menu').Items | Where-Object { $_.Text -like 'Black bars*' }
     function Get-Shape { ((Get-F 'lv').Items | Where-Object { $_.Tag.Name -eq 'bars.mkv' }).SubItems[(Get-F 'lv').Columns['aspetto'].Index].Text.Replace(',', '.') }
-    $shapes = @(Get-Shape); $script:asked = @(); $yes = New-Object Windows.Forms.Timer; $yes.Interval = 60; $yes.add_Tick({ $b = [Box]::Answer(6); if ($b -and $b -ne $script:asked[-1]) { $script:asked += $b } }); $yes.Start()
+    $shapes = @(Get-Shape); (Get-F 'films') | Where-Object { $_.Name -ne 'bars.mkv' } | ForEach-Object { $_.Real = '' }; [MovieQualityChecker.MainForm]::CheckBars = $true; $null = Step-Win { (Get-Shape) -notlike '*[?]*' }; [MovieQualityChecker.MainForm]::CheckBars = $false; $shapes += Get-Shape; $Ca::Save(); $kept = [IO.File]::ReadAllText($env:MQC_CACHE) -like '*r="320:136"*'; $script:asked = @(); $yes = New-Object Windows.Forms.Timer; $yes.Interval = 60; $yes.add_Tick({ $b = [Box]::Answer(6); if ($b -and $b -ne $script:asked[-1]) { $script:asked += $b } }); $yes.Start()
     foreach ($n in 1, 2) { [Threading.SynchronizationContext]::SetSynchronizationContext((New-Object Windows.Forms.WindowsFormsSynchronizationContext)); [void](Get-Offer 'bars.mkv'); $was = Get-Shape; $item.PerformClick(); $null = Step-Win { (Get-Shape) -ne $was -and $null -eq (Get-F 'copying') }; $shapes += Get-Shape }
     $yes.Dispose(); $script:asked | Where-Object { $_ -notmatch 'Black lines: 22 above, 22 below|Show them again' } | ForEach-Object { Write-Host "  asked: $_" }
-    Check (($shapes -join '|') -eq '1.78 (16:9)|2.35 (320:136)|1.78 (16:9)' -and $script:asked.Count -eq 2 -and (Get-Item "$R\C\bars.mkv").Length -eq $size) "black bars from the menu: $($shapes -join ' | ')"
+    Check (($shapes -join '|') -eq '1.78 (16:9)  ?|1.78 (16:9)  -  2.35|2.35 (320:136)|1.78 (16:9)  -  2.35'.Replace('  -  ', "  $([char]0x2192)  ") -and $kept -and $script:asked.Count -eq 2 -and (Get-Item "$R\C\bars.mkv").Length -eq $size) "black bars marked by themselves, then hidden and shown from the menu: $($shapes -join ' | ')"
     $Ca::Remove("$R\C\bars.mkv"); Remove-Item "$R\C\bars.mkv"
     # two moves asked while something else is running: they wait, then run one after the other
     New-Item -ItemType Directory "$R\C\to1", "$R\C\to2" | Out-Null; Copy-Item "$R\clip\c4.mkv" "$R\C\m1.mkv"; Copy-Item "$R\clip\c5.mkv" "$R\C\m2.mkv"; Call 'AddToIndex' @([string[]]@("$R\C\m1.mkv", "$R\C\m2.mkv"), $null, $false); $null = Step-Win { (Get-Names) -like '*m2.mkv*' -and $null -eq (Get-F 'worker') }
@@ -502,13 +502,18 @@ function Test-Tracks {
     # Black bars: only the header changes, and it can be undone
     $Bar = [MovieQualityChecker.Bars]; $look = { param($f) $fw = $fh = 0; ([MovieQualityChecker.TrackCopy]::Read($f, $pr, [ref]$fw, [ref]$fh)).Shape }; $streams = { param($f) (ffmpeg -v error -nostdin -i $f -map 0 -c copy -f streamhash -) -join ' ' }
     ffmpeg -v error -y -f lavfi -i testsrc2=size=320x136:rate=10 -f lavfi -i sine -vf pad=320:180:0:22 -g 5 -t 20 -map 0 -map 1 -map 1 -c:v mpeg4 -c:a ac3 "$d\wide.mkv"
-    ffmpeg -v error -y -i "$d\wide.mkv" -vf "drawbox=color=white:t=fill:enable='between(t,8,12)'" -g 5 -c:v mpeg4 -an "$d\imax.mkv"; ffmpeg -v error -y -i "$d\wide.mkv" -map 0:v -map 0:a:0 -c copy -aspect 4:3 "$d\dvd.mkv"
+    ffmpeg -v error -y -i "$d\wide.mkv" -vf "drawbox=color=white:t=fill:enable='between(t,8,12)'" -g 5 -c:v mpeg4 -c:a copy "$d\imax.mkv"; ffmpeg -v error -y -i "$d\wide.mkv" -map 0:v -map 0:a:0 -c copy -aspect 4:3 "$d\dvd.mkv"
     $n1 = $n2 = 0; $cut = $copy.Measure("$d\wide.mkv", 320, 180, 20, [ref]$n1); $none = $copy.Measure("$d\imax.mkv", 320, 180, 20, [ref]$n2)
-    Check ("$cut|$none|$n1 $n2" -eq '0 22 0 22|0 0 0 0|8 8') "black bars: found, and not when a scene fills the picture: $cut | $none | $n1 $n2"
+    Check ("$cut|$none|$n1 $n2" -eq '0 22 0 22|0 0 0 0|8 4') "black bars: found, and not when a scene fills the picture: $cut | $none | $n1 $n2"
+    $real = { param($f) $fw = $fh = 0; $copy.Real([MovieQualityChecker.TrackCopy]::Read("$d\$f", $pr, [ref]$fw, [ref]$fh)) }; $marks = @('wide.mkv', 'imax.mkv' | ForEach-Object { & $real $_ })
     $wide = Get-Item "$d\wide.mkv"; $wide.LastWriteTimeUtc = '2024-01-02'; $size = $wide.Length; $sound = & $streams $wide.FullName; $seen = @(& $look $wide.FullName)
     $Bar::Set($wide.FullName, $cut); $seen += & $look $wide.FullName; $hidden = "$($Bar::Get($wide.FullName))"; $same = (& $streams $wide.FullName) -eq $sound; $fewer = $copy.Trim($wide.FullName, (Keep @(0)), "$d\fewer.mkv"); $kept = "$($Bar::Get($fewer)) $(& $look $fewer)"
     $Bar::Set($wide.FullName, [int[]](0, 0, 0, 0)); $seen += & $look $wide.FullName; $wide.Refresh()
     Check (($seen -join '|') -eq '320:180|320:136|320:180' -and $hidden -eq '0 22 0 22 320 180' -and $same -and (& $streams $wide.FullName) -eq $sound -and $wide.Length -eq $size -and $wide.LastWriteTimeUtc.Year -eq 2024) "black bars: hidden and shown again, same streams, size and date: $($seen -join ' | ')"
+    $low = Start-Process ping -ArgumentList '-n 5 127.0.0.1' -WindowStyle Hidden -PassThru; Check ([MovieQualityChecker.Os]::Background($low) -and $low.PriorityClass -eq 'Idle') "black bars: the check of the list has the lowest priority"
+    ffmpeg -v error -y -f lavfi -i testsrc2=size=640x360:rate=25 -t 8 -c:v rawvideo -pix_fmt yuv420p "$d\heavy.mkv"; $far = [MovieQualityChecker.TrackCopy]::Far; [MovieQualityChecker.TrackCopy]::Far = 1MB; $n3 = 0
+    try { $long = Refused { $copy.Errors("-v info -nostdin -re -i `"$d\heavy.mkv`" -f null -") } } finally { [MovieQualityChecker.TrackCopy]::Far = $far }; Check $long "black bars: a file that would be read whole is given up"
+    Check (($marks -join '|') -eq '320:136|' -and $Bar::Rest('16:9', [int[]](0, 60, 0, 60), 720, 480) -eq '853:360') "black bars: real shape, nothing if a scene fills the picture: $($marks -join ' | ')"
     Check ($kept -eq '0 22 0 22 320 180 320:136') "black bars: a copy with fewer tracks keeps them hidden: $kept"
     $dvd = @(& $look "$d\dvd.mkv"); $Bar::Set("$d\dvd.mkv", $cut); $dvd += & $look "$d\dvd.mkv"; $Bar::Set("$d\dvd.mkv", [int[]](0, 0, 0, 0)); $dvd += & $look "$d\dvd.mkv"
     $held = [IO.File]::OpenRead($wide.FullName); try { $inUse = Refused { $Bar::Set($wide.FullName, $cut) } } finally { $held.Close() }; [IO.File]::WriteAllText("$d\text.mkv", 'not a movie'); $odd = Refused { $Bar::Set("$d\text.mkv", $cut) }

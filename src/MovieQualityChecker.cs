@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.10.0")]
+[assembly: AssemblyVersion("0.7.11.0")]
 
 namespace MovieQualityChecker
 {
@@ -34,6 +34,12 @@ namespace MovieQualityChecker
         public static readonly bool Win = Path.DirectorySeparatorChar == '\\';
         public static readonly char Sep = Path.DirectorySeparatorChar;
         public static readonly string S = Sep.ToString();
+        [DllImport("ntdll.dll")] static extern int NtSetInformationProcess(IntPtr p, int what, ref int value, int size);
+        // Work nobody is waiting for: the other programs come first, for the processor and for the disk (33 = disk priority, 0 = lowest; a NAS ignores it)
+        public static bool Background(Process p)
+        {
+            try { p.PriorityClass = ProcessPriorityClass.Idle; int lowest = 0; return Win && NtSetInformationProcess(p.Handle, 33, ref lowest, 4) == 0; } catch { return false; }
+        }
         // Quoted argument for Process.Start: on Linux names can contain " and \
         public static string Quote(string a) { return "\"" + (Win ? a : a.Replace("\\", "\\\\").Replace("\"", "\\\"")) + "\""; }
     }
@@ -357,7 +363,7 @@ namespace MovieQualityChecker
 
     public class Film
     {        public Film Copy() { return (Film)MemberwiseClone(); }
-        public void Fill(Film k) { Tracks = k.Tracks; Video = k.Video; VideoEst = k.VideoEst; Hdr = k.Hdr; Dv = k.Dv; El = k.El; Nits = k.Nits; Gaps = k.Gaps; Scenes = k.Scenes; Seconds = k.Seconds; Shape = k.Shape; }
+        public void Fill(Film k) { Tracks = k.Tracks; Video = k.Video; VideoEst = k.VideoEst; Hdr = k.Hdr; Dv = k.Dv; El = k.El; Nits = k.Nits; Gaps = k.Gaps; Scenes = k.Scenes; Seconds = k.Seconds; Shape = k.Shape; Real = k.Real; }
         public int Video; public bool VideoEst;   // video kbps; estimated = file total minus the audio
         public string VideoLabel { get { return Video == 0 ? "-" : (VideoEst ? "~ " : "") + (Video / 1000.0).ToString("0.0") + " Mbps"; } }
         // Hdr: HDR10+, HDR10, HLG, SDR, "" = no base layer for screens without Dolby Vision; null = not read yet. Dv: Dolby Vision profile, "" = none
@@ -369,6 +375,18 @@ namespace MovieQualityChecker
         public string Gaps, Scenes; public double Seconds;
         // Shape: "width:height" of the picture as shown (DVD pixels are not square), "" = not stated, null = never read. Black bars inside the picture count as picture
         public string Shape;
+        // Real: same, without the black bars recorded in the picture; "" = there are none, null = not checked. Pictures wider than 2:1 have none to look for
+        public string Real;
+        public bool BarsUnknown { get { return Real == null && !IsAudio && Err == null && string.IsNullOrEmpty(Gaps) && Key != null && Seconds > 0 && Ratio > 0 && Ratio < 2; } }
+        public string BarsHelp
+        {
+            get
+            {
+                if (BarsUnknown) return L.T("Not checked for black bars yet: the app does it by itself, one movie at a time (if turned on in Options).", "Bande nere non ancora controllate: l'app lo fa da sola, un film alla volta (se attivo in Opzioni).");
+                return string.IsNullOrEmpty(Real) ? "" : L.T("Black bars are recorded in the video: the real picture is ", "Nel video sono registrate delle bande nere: l'immagine vera \u00e8 ") + new Film { Shape = Real }.RatioLabel + ".\n"
+                    + (FullPath.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ? L.T("To hide them: right-click, \"Black bars...\"", "Per nasconderle: tasto destro, \"Bande nere...\"") : L.T("They can be hidden only in MKV files.", "Si possono nascondere solo nei file MKV."));
+            }
+        }
         long[] Sides { get { return string.IsNullOrEmpty(Shape) ? null : Shape.Split(':').Select(long.Parse).ToArray(); } }
         public double Ratio { get { long[] s = Sides; return s == null ? 0 : (double)s[0] / s[1]; } }
         // 1.78 (16:9), 2.40 (12:5); without a simple fraction the size itself: 2.39 (1920:804)
@@ -574,6 +592,7 @@ namespace MovieQualityChecker
         const string STORED_ALL = "Tutto l'indice";   // value written in cache.xml, whatever the language (legacy Italian text)
         public static string Lang = "";   // "en", "it", "" = follow the system
         public static bool Advice = true;   // suggest a player for Atmos and DTS:X
+        public static bool FindBars = true;   // look for black bars in the whole list
         public static volatile string Kodi = "";   // kodi.exe of the build with Dolby Vision output, chosen by the user
         public static volatile int KodiDelay;   // the same as MixDelay, when Kodi plays the video
         public static volatile int MixDelay;   // milliseconds the sound of the Atmos MIX is played after the video
@@ -678,7 +697,7 @@ namespace MovieQualityChecker
                 if (old != null && old.Tracks.Count == f.Tracks.Count)   // file read again: the languages chosen by the user stay, unless the file now states them
                     for (int i = 0; i < f.Tracks.Count; i++)
                         if (old.Tracks[i].Set && f.Tracks[i].Unstated) { f.Tracks[i].Lang = old.Tracks[i].Lang; f.Tracks[i].Guessed = false; f.Tracks[i].Set = true; }
-                map[key] = new Film { Tracks = f.Tracks, Video = f.Video, VideoEst = f.VideoEst, Hdr = f.Hdr, Dv = f.Dv, El = f.El, Nits = f.Nits, Gaps = f.Gaps, Scenes = scenes, Seconds = f.Seconds, Shape = f.Shape };
+                map[key] = new Film { Tracks = f.Tracks, Video = f.Video, VideoEst = f.VideoEst, Hdr = f.Hdr, Dv = f.Dv, El = f.El, Nits = f.Nits, Gaps = f.Gaps, Scenes = scenes, Seconds = f.Seconds, Shape = f.Shape, Real = f.Real ?? (old == null ? null : old.Real) };
             }
         }
         // Language chosen by the user, "" = back to not stated. Only in the index: the file is never changed
@@ -701,7 +720,7 @@ namespace MovieQualityChecker
                 if (Environment.GetEnvironmentVariable("MQC_CACHE") == null && !File.Exists(FILE) && File.Exists(before)) { Directory.CreateDirectory(Path.GetDirectoryName(FILE)); File.Copy(before, FILE); }
                 if (!File.Exists(FILE)) return;
                 XElement r = XDocument.Load(FILE).Root;
-                Lang = (string)r.Attribute("lang") ?? ""; Advice = r.Attribute("noadvice") == null; InfoHeight = (int?)r.Attribute("info") ?? 150; MixDelay = (int?)r.Attribute("mix") ?? 0; KodiDelay = (int?)r.Attribute("mixkodi") ?? 0; Kodi = (string)r.Attribute("kodi") ?? ""; FidelityFirst = (string)r.Attribute("order") == "fidelity"; Has3D = r.Attribute("no3d") == null;
+                Lang = (string)r.Attribute("lang") ?? ""; Advice = r.Attribute("noadvice") == null; FindBars = r.Attribute("nobars") == null; InfoHeight = (int?)r.Attribute("info") ?? 150; MixDelay = (int?)r.Attribute("mix") ?? 0; KodiDelay = (int?)r.Attribute("mixkodi") ?? 0; Kodi = (string)r.Attribute("kodi") ?? ""; FidelityFirst = (string)r.Attribute("order") == "fidelity"; Has3D = r.Attribute("no3d") == null;
                 if (Lang != "en" && Lang != "it") Lang = "";
                 L.It = L.Pick(Lang);
                 LastRoot = (string)r.Attribute("last") ?? "";
@@ -716,7 +735,7 @@ namespace MovieQualityChecker
                     Seen.Add(new Film { FullPath = p, Name = Path.GetFileName(p), Key = (string)e.Attribute("k"), Size = (long)e.Attribute("s"), IsDisc = disc, IsAudio = !disc && !Scanner.IsVideo(p) });
                 }
                 foreach (XElement f in r.Elements("f"))
-                    map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("d") == "?" || (string)f.Attribute("d") == "10" ? null : (string)f.Attribute("h") /* "?", "10": older versions could not tell the profile, read it again */, Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Gaps = (string)f.Attribute("gap"), Scenes = (string)f.Attribute("sc"), Seconds = (double?)f.Attribute("s") ?? 0, Shape = (string)f.Attribute("a"), Tracks = f.Elements("t").Select(t => new Track {
+                    map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("d") == "?" || (string)f.Attribute("d") == "10" ? null : (string)f.Attribute("h") /* "?", "10": older versions could not tell the profile, read it again */, Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Gaps = (string)f.Attribute("gap"), Scenes = (string)f.Attribute("sc"), Seconds = (double?)f.Attribute("s") ?? 0, Shape = (string)f.Attribute("a"), Real = (string)f.Attribute("r"), Tracks = f.Elements("t").Select(t => new Track {
                         Lang = Scanner.Norm((string)t.Attribute("l")), Codec = (string)t.Attribute("c"), Profile = (string)t.Attribute("p"), Title = (string)t.Attribute("n"),
                         Ch = (int)t.Attribute("ch"), Guessed = (bool)t.Attribute("g"), Extra = (bool)t.Attribute("x"), Kbps = (int?)t.Attribute("b") ?? 0, Measured = t.Attribute("m") != null, Set = t.Attribute("u") != null }).ToList() };
             }
@@ -728,7 +747,7 @@ namespace MovieQualityChecker
             lock (saving) try
             {
                 XElement r;
-                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 5), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Has3D ? null : new XAttribute("no3d", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Seconds != 0 ? new XAttribute("s", Math.Round(e.Value.Seconds, 2)) : null, e.Value.Shape != null ? new XAttribute("a", e.Value.Shape) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
+                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 5), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), FindBars ? null : new XAttribute("nobars", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Has3D ? null : new XAttribute("no3d", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Seconds != 0 ? new XAttribute("s", Math.Round(e.Value.Seconds, 2)) : null, e.Value.Shape != null ? new XAttribute("a", e.Value.Shape) : null, e.Value.Real != null ? new XAttribute("r", e.Value.Real) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
                     e.Value.Tracks.Select(t => new XElement("t", new XAttribute("l", t.Lang), new XAttribute("c", t.Codec), new XAttribute("p", t.Profile), new XAttribute("n", t.Title),
                         new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null, t.Set ? new XAttribute("u", 1) : null)))));
                 Directory.CreateDirectory(Path.GetDirectoryName(FILE));
@@ -1565,6 +1584,7 @@ namespace MovieQualityChecker
                 {
                     int i = h.Item.SubItems.IndexOf(h.SubItem);
                     if (i >= 0 && i < lv.Columns.Count && lv.Columns[i].Name == "hdr") text = ((Film)h.Item.Tag).HdrHelp;
+                    else if (i >= 0 && i < lv.Columns.Count && lv.Columns[i].Name == "aspetto") text = ((Film)h.Item.Tag).BarsHelp;
                     else if (i >= 0 && i < lv.Columns.Count && Cache.IsLang(lv.Columns[i].Name)) { Track t = ((Film)h.Item.Tag).Best(lv.Columns[i].Name); if (t != null) text = t.QualityHelp; }
                 }
                 string cell = text == "" ? "" : h.Item.Index + "\n" + text;
@@ -1704,16 +1724,18 @@ namespace MovieQualityChecker
             for (int i = 0; i < codes.Length; i++) { string code = codes[i]; language.DropDownItems.Add(new ToolStripMenuItem(names[i], null, (s, e) => ChangeLanguage(code)) { Checked = Cache.Lang == code }); }
             ToolStripMenuItem suggest = new ToolStripMenuItem(L.T("Suggest a player for Atmos and DTS:X", "Consiglia un lettore per Atmos e DTS:X")) { CheckOnClick = true };
             suggest.Click += (s, e) => { Cache.Advice = suggest.Checked; Cache.Save(); };
+            ToolStripMenuItem findBars = new ToolStripMenuItem(L.T("Look for black bars by itself  (reads a little of each movie, once)", "Cerca da sola le bande nere  (legge un po' di ogni film, una volta)")) { CheckOnClick = true };
+            findBars.Click += (s, e) => { Cache.FindBars = findBars.Checked; Cache.Save(); if (!findBars.Checked) StopBars(); };
             ToolStripMenuItem shownColumns = new ToolStripMenuItem(L.T("Columns", "Colonne"));
             ToolStripMenuItem order = new ToolStripMenuItem(L.T("Order of the audio tracks", "Ordine delle tracce audio"));
             order.DropDownItems.Add(L.T("3D audio first", "Prima l'audio 3D"), null, (s, e) => { Cache.FidelityFirst = false; Cache.Save(); Rebuild(); });
             order.DropDownItems.Add(L.T("Fidelity first  (lossless 7.1 and 5.1 before Atmos in DD+)", "Prima la fedelt\u00e0  (7.1 e 5.1 senza perdita prima dell'Atmos DD+)"), null, (s, e) => { Cache.FidelityFirst = true; Cache.Save(); Rebuild(); });
             ToolStripMenuItem has3D = new ToolStripMenuItem(L.T("My system plays Atmos or DTS:X  (if not, they count as plain 7.1 and 5.1)", "Il mio impianto supporta Atmos o DTS:X  (se no, valgono come normali 7.1 e 5.1)"), null, (s, e) => { Cache.Has3D = !Cache.Has3D; Cache.Save(); Rebuild(); });
-            options.DropDownItems.Add(has3D); options.DropDownItems.Add(order); options.DropDownItems.Add(language); if (Os.Win) options.DropDownItems.Add(suggest); options.DropDownItems.Add(shownColumns);
+            options.DropDownItems.Add(has3D); options.DropDownItems.Add(order); options.DropDownItems.Add(language); if (Os.Win) options.DropDownItems.Add(suggest); options.DropDownItems.Add(findBars); options.DropDownItems.Add(shownColumns);
             options.DropDownItems.Add(new ToolStripSeparator());
             options.DropDownItems.Add(L.T("Check for updates", "Controlla aggiornamenti"), null, (s, e) => CheckUpdate(true));
             shownColumns.DropDownItems.Add(L.T("Reset columns", "Ripristina le colonne"));   // there is always one item, so the submenu opens
-            options.DropDownOpening += (s, e) => { language.Enabled = !Busy && !moving; suggest.Checked = Cache.Advice; has3D.Checked = order.Enabled = suggest.Enabled = Cache.Has3D; ((ToolStripMenuItem)order.DropDownItems[0]).Checked = !Cache.FidelityFirst; ((ToolStripMenuItem)order.DropDownItems[1]).Checked = Cache.FidelityFirst; FillColumnsMenu(shownColumns); };
+            options.DropDownOpening += (s, e) => { language.Enabled = !Busy && !moving; suggest.Checked = Cache.Advice; findBars.Checked = Cache.FindBars; has3D.Checked = order.Enabled = suggest.Enabled = Cache.Has3D; ((ToolStripMenuItem)order.DropDownItems[0]).Checked = !Cache.FidelityFirst; ((ToolStripMenuItem)order.DropDownItems[1]).Checked = Cache.FidelityFirst; FillColumnsMenu(shownColumns); };
             bar.Items.Add(options); Controls.Add(bar); MainMenuStrip = bar;
 
             btnBrowse.Click += (s, e) => { string d = PickFolder(L.T("Folder with the movies to scan", "Cartella dei film da analizzare"), txtPath.Text); if (d != null) txtPath.Text = d; };
@@ -1754,7 +1776,7 @@ namespace MovieQualityChecker
             watch.Tick += (s, e) => WatchTick(); watch.Start();
             FormClosing += (s, e) => { if (copying != null && !copying.MayClose(e.CloseReason == CloseReason.UserClosing)) { e.Cancel = true; return; }
                 if (moves.Count > 0 && e.CloseReason == CloseReason.UserClosing && MessageBox.Show(this, L.T("Moves still in the queue: ", "Spostamenti ancora in coda: ") + moves.Count + L.T(".\n\nThey will not be done. Close anyway?", ".\n\nNon verranno fatti. Chiudo lo stesso?"), "Movie quality checker", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { e.Cancel = true; return; }
-                moves.Clear(); removals.Clear(); watch.Stop(); Scanner.Cancel = true; Cache.Save(); };
+                moves.Clear(); removals.Clear(); watch.Stop(); StopBars(); Scanner.Cancel = true; Cache.Save(); };
 #if !LINUX
             FormClosing += (s, e) => { if (!e.Cancel && mixing != null) mixing.Close(); };
 #endif
@@ -1933,7 +1955,7 @@ namespace MovieQualityChecker
                 case "hdr": return f.HdrRank * 10000000L + f.Video;   // format and Dolby Vision profile first, then bitrate
                 case "tracce": return f.Tracks.Count;
                 case "durata": return f.Seconds;
-                case "aspetto": return Math.Round(f.Ratio, 2);   // as shown: same ratio, then by name
+                case "aspetto": return Math.Round(f.Ratio, 2) * 1000 + Math.Round(new Film { Shape = f.Real }.Ratio, 2);   // as shown: movies with bars next to each other, then by name
                 case "dim": return f.Size;
                 case "tipo": return Array.IndexOf(KINDS, f.Kind) * 10000000L + f.Video;   // best type first, then bitrate
                 case "cartella": return f.Dir.ToLowerInvariant();
@@ -1960,7 +1982,8 @@ namespace MovieQualityChecker
                     color = f.IsAudio || f.Err != null || f.Dv == "" && f.HdrRank < 2 ? Color.Gray : f.Dv == "" ? Color.RoyalBlue : f.DvMark.StartsWith("\u2717") ? Color.Chocolate : Color.DarkViolet; break;
                 case "tracce": c.Text = f.Tracks.Count == 0 ? "-" : f.Tracks.Count.ToString(); break;   // all of them, commentary too: it takes space
                 case "durata": c.Text = f.Seconds > 0 ? TimeSpan.FromSeconds(f.Seconds).ToString(@"h\:mm\:ss") : "-"; break;
-                case "aspetto": c.Text = f.RatioLabel; break;
+                case "aspetto":
+                    bool bars = !string.IsNullOrEmpty(f.Real); c.Text = f.RatioLabel + (bars ? "  \u2192  " + new Film { Shape = f.Real }.Ratio.ToString("0.00") : f.BarsUnknown ? "  ?" : ""); if (bars) color = Color.Chocolate; break;
                 case "dim": c.Text = Fmt(f.Size); break;
                 case "cartella": c.Text = Rel(f.Dir); break;
                 case "tipo": c.Text = f.Kind; color = f.Kind == "Blu-ray" ? Color.RoyalBlue : f.Kind == "Remux" ? Color.SeaGreen : f.Kind == "File" || f.Kind == "-" ? Color.Gray : lv.ForeColor; break;
@@ -1976,7 +1999,7 @@ namespace MovieQualityChecker
         }
 
         // Extra width on screen only, never saved: without language columns the others get wider
-        int Extra(string id) { return (id == "altre" ? L.It ? 25 : 45 : 0) + (langCols ? 0 : id == "film" ? 140 : id == "altre" ? 60 : id == "cartella" ? 260 : 0); }   // the title of "altre" is wider than the saved width
+        int Extra(string id) { return (id == "altre" ? L.It ? 25 : 45 : id == "aspetto" ? 45 : 0) + (langCols ? 0 : id == "film" ? 140 : id == "altre" ? 60 : id == "cartella" ? 260 : 0); }   // the title of "altre" and the mark of the black bars are wider than the saved width
 
         // Columns to show now: the saved layout minus the ones this list does not need
         void ShowColumns()
@@ -2366,7 +2389,7 @@ namespace MovieQualityChecker
             lock (dirty) { due = dirty.Where(d => d.Value <= now).Select(d => d.Key).ToList(); foreach (string p in due) dirty.Remove(p); }
             due = due.Where(p => Cache.Covering(p) != null || Cache.Roots.Any(r => Cache.Under(r, p)) || films.Any(f => Cache.Under(f.FullPath, p))).ToList();
             due = due.Where(p => !due.Any(o => o.Length < p.Length && Cache.Under(p, o))).ToList();
-            if (due.Count == 0) return;
+            if (due.Count == 0) { if (!playing) NextBars(); return; }
             delta = due.ToArray(); missingBefore = string.Join("|", Scanner.Missing.ToArray());
             quiet = true; started = DateTime.Now; Launch(delta, playing ? 1 : 3, null, false, true);
         }
@@ -2501,8 +2524,36 @@ namespace MovieQualityChecker
             bool playing = Scanner.Playing;   // with a movie open reads one file at a time, so it does not steal bandwidth
             Launch(Cache.Roots.ToArray(), playing ? 1 : 6, l => { if (films.Count == 0) { films = l.Where(f => f.Tracks.Count > 0).ToList(); Rebuild(); Remember(); } });
         }
+        // Black bars recorded in the video: looked for once in each movie, one at a time, when nothing else is running
+        public static bool CheckBars = true;   // the tests change it
+        Thread barsThread; TrackCopy barsCopy; string barsTool; readonly HashSet<string> barsFailed = new HashSet<string>();   // tried again when the app is reopened
+        void NextBars()
+        {
+            if (!CheckBars || !Cache.FindBars || DateTime.UtcNow < barsNext || barsThread != null || copying != null || Analysing) return;
+            Film f = films.FirstOrDefault(x => x.BarsUnknown && !barsFailed.Contains(x.Key)); if (f == null) return;
+            if (barsTool == null) barsTool = Tools.Find("ffmpeg", AppDomain.CurrentDomain.BaseDirectory) ?? ""; if (barsTool == "") return;
+            Film q = f.Copy(); TrackCopy copy = barsCopy = new TrackCopy(barsTool, probe) { Gentle = true }; bool late = false; string real = null;
+            barsThread = new Thread(() =>
+            {
+                try { using (new System.Threading.Timer(x => { late = true; copy.Stop(); }, null, 300000, Timeout.Infinite)) real = copy.Real(q); } catch (OperationCanceledException) { } catch { late = true; }
+                try { BeginInvoke(new Action(() => { barsThread = null; barsCopy = null; barsNext = DateTime.UtcNow.AddSeconds(15); if (real != null) SetReal(q.Key, real); else if (late) barsFailed.Add(q.Key); })); } catch { }
+            }) { IsBackground = true };
+            barsThread.Start();
+        }
+        // Before a file is moved, changed or deleted: ffmpeg would keep it in use
+        void StopBars() { TrackCopy c = barsCopy; Thread t = barsThread; if (c == null) return; c.Stop(); if (t != null) t.Join(3000); }
+        void SetReal(string key, string real)
+        {
+            Film known = Cache.Get(key); if (known != null) { known.Real = real; Cache.Put(key, known); if (++barsDone % 10 == 0) Cache.Save(); }
+            foreach (Film f in films.Where(f => f.Key == key)) f.Real = real;
+            int at = lv.Columns.ContainsKey("aspetto") ? lv.Columns["aspetto"].Index : -1; if (at < 0) return;
+            HashSet<string> shown = ShownLangs(); foreach (ListViewItem i in lv.Items) { Film f = (Film)i.Tag; if (f.Key == key && at < i.SubItems.Count) i.SubItems[at] = Cell(f, "aspetto", shown); }
+        }
+        int barsDone; DateTime barsNext;   // a pause between two movies
+
         void StopQuiet()
         {
+            StopBars();
             if (!quiet) return;
             if (delta != null) { foreach (string p in delta) Note(p, 3); delta = null; }   // resumed later
             quiet = false; worker = null; Scanner.Stop(); timer.Stop(); prog.Visible = false; btnCancel.Enabled = false;
@@ -2805,12 +2856,13 @@ namespace MovieQualityChecker
         void BlackBars()
         {
             List<Film> s = Sel(); if (s.Count != 1 || Busy || moving || probe == null || copying != null || !CanCrop(s[0])) return; string ffmpeg = CopyTool(); if (ffmpeg == null) return;
-            string path = s[0].FullPath, name = s[0].Name, shape = null; double seconds = s[0].Seconds; TrackCopy copy = new TrackCopy(ffmpeg, probe); int[] now = null, cut = null; int points = 0;
+            string path = s[0].FullPath, name = s[0].Name, key = s[0].Key, whole = s[0].Shape, shape = null; double seconds = s[0].Seconds; TrackCopy copy = new TrackCopy(ffmpeg, probe); int[] now = null, cut = null; int points = 0;
             TrackWindow window = Copying(copy, name); window.Quick = true;
             window.Work(() => { now = Bars.Get(path); if (!Bars.Any(now)) cut = copy.Measure(path, now[4], now[5], seconds, out points); }, false, error =>
             {
                 Func<int, int, string> size = (w, h) => w + " x " + h + ",  " + new Film { Shape = w + ":" + h }.RatioLabel; string text;
                 if (error != null) { window.Close(); if (!(error is OperationCanceledException)) MessageBox.Show(this, name + "\n\n" + error.Message, "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                if (cut != null) SetReal(key, Bars.Rest(whole, cut, now[4], now[5]));
                 if (cut != null && !Bars.Any(cut)) { window.Close(); MessageBox.Show(this, name + "\n\n" + string.Format(L.T("No black bars to hide. I checked {0} points of the movie: in at least one the picture fills the whole frame ({1}).", "Nessuna banda nera da nascondere. Ho controllato {0} punti del film: in almeno uno l'immagine riempie tutto il fotogramma ({1})."), points, size(now[4], now[5])), "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
                 if (cut == null) text = string.Format(L.T("The black bars of this movie are hidden: {0}.\n\nShow them again, as in the original file ({1})?", "Le bande nere di questo film sono nascoste: {0}.\n\nLe mostro di nuovo, come nel file originale ({1})?"), size(now[4] - now[0] - now[2], now[5] - now[1] - now[3]), size(now[4], now[5]));
                 else text = string.Format(L.T("Now: {0}\nWithout the black bars: {1}\nBlack lines: {2} above, {3} below, {4} on the left, {5} on the right (same in the {6} points checked)\n\nHide them? The file gets a note that tells the player not to show them: picture and sound do not change, and you can undo it from the same menu entry.\n\n- MPC-BE follows the note. VLC ignores it and still shows the bars.\n- If you are still sharing this file with a torrent program, it will no longer match the original.\n- If the movie has a few scenes in a taller format (IMAX), their edges would be hidden.",
@@ -2821,7 +2873,7 @@ namespace MovieQualityChecker
                 window.Work(() => { Bars.Set(path, cut ?? new int[4]); int w, h; shape = TrackCopy.Read(path, probe, out w, out h).Shape; }, true, failed =>
                 {
                     moving = false; window.Close(); if (failed != null) { MessageBox.Show(this, name + "\n\n" + failed.Message, "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-                    foreach (Film f in films.Where(f => f.FullPath.Equals(path, StringComparison.OrdinalIgnoreCase))) { f.Shape = shape; if (f.Key != null) Cache.Put(f.Key, f); }
+                    foreach (Film f in films.Where(f => f.FullPath.Equals(path, StringComparison.OrdinalIgnoreCase))) { f.Shape = shape; f.Real = cut == null ? Bars.Rest(shape, now, now[4], now[5]) : ""; if (f.Key != null) Cache.Put(f.Key, f); }
                     Cache.Save(); FillList(); lblStatus.Text = (cut == null ? L.T("Black bars shown again: ", "Bande nere di nuovo visibili: ") : L.T("Black bars hidden: ", "Bande nere nascoste: ")) + name;
                 });
             });

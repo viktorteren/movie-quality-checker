@@ -58,7 +58,12 @@ namespace MovieQualityChecker
             try { Scanner.Read(f, probe, false); }
             catch (Exception ex) { throw new IOException(L.T("Could not read the file: ", "Non riesco a leggere il file: ") + ex.Message); }
             if (f.Err != null) throw new IOException(f.Err);
-            string err, xml = Scanner.RunProbe(probe, "-select_streams v:0 -show_entries stream=width,height", f, out err);
+            Frame(f, probe, out width, out height);
+            return f;
+        }
+        static void Frame(Film f, string probe, out int width, out int height)
+        {
+            width = height = 0; string err, xml = Scanner.RunProbe(probe, "-select_streams v:0 -show_entries stream=width,height", f, out err);
             if (xml == null) throw new IOException(err == "" ? L.T("Could not read the video", "Non riesco a leggere il video") : err);
             try
             {
@@ -66,7 +71,6 @@ namespace MovieQualityChecker
                 if (s != null) { width = (int?)s.Attribute("width") ?? 0; height = (int?)s.Attribute("height") ?? 0; }
             }
             catch (Exception ex) { throw new IOException(L.T("Could not read the video: ", "Non riesco a leggere il video: ") + ex.Message); }
-            return f;
         }
 
         Source CheckSource(string path)
@@ -146,9 +150,11 @@ namespace MovieQualityChecker
 
 #if LINUX
         static void ReadAhead(string path, Process p) { }
+        static long BytesRead(Process p) { return 0; }
 #else
         [StructLayout(LayoutKind.Sequential)] struct IoCounters { public ulong Reads, Writes, Others, ReadBytes, WriteBytes, OtherBytes; }
         [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(IntPtr process, out IoCounters io);
+        static long BytesRead(Process p) { IoCounters io; try { return GetProcessIoCounters(p.Handle, out io) ? (long)io.ReadBytes : 0; } catch { return 0; } }
         // ffmpeg reads in small pieces, and a hard disk loses its time moving between them and the new file.
         // The movie is read here first, in large bursts: ffmpeg then finds it in the file cache of Windows
         static void ReadAhead(string path, Process p)
@@ -275,28 +281,42 @@ namespace MovieQualityChecker
         }
 
         // Black lines at the edges, left, top, right, bottom: only those black in every point checked. A dark scene has more of them, a full picture none
-        public int[] Measure(string path, int w, int h, double seconds, out int points)
+        // It stops at the first full picture
+        public int[] Measure(string path, int w, int h, double seconds, out int points, int most = 40)
         {
-            int n = (int)Math.Max(8, Math.Min(40, seconds / 60)), x0 = w, y0 = h, x1 = 0, y1 = 0; points = 0; if (seconds <= 0) throw new IOException(L.T("The duration of the movie is not known", "La durata del film non \u00e8 nota"));
+            int n = (int)Math.Max(8, Math.Min(most, seconds / 60)), x0 = w, y0 = h, x1 = 0, y1 = 0; points = 0; if (seconds <= 0) throw new IOException(L.T("The duration of the movie is not known", "La durata del film non \u00e8 nota"));
             for (int i = 0; i < n; i++)
             {
                 Step = L.T("Looking for the black bars", "Cerco le bande nere"); Percent = 100f * i / n;
-                string args = "-v info -nostdin -nostats -skip_frame nokey -ss " + Number(seconds * (i + .5) / n) + " -i " + Os.Quote(path) + " -map 0:v:0 -frames:v 2 -vf cropdetect=limit=0.08:round=2:skip=0:reset=0 -f null -";
+                string args = "-v info -nostdin -nostats -skip_frame nokey -ss " + Number(seconds * (i + .5) / n) + " -t 20 -i " + Os.Quote(path) + " -map 0:v:0 -frames:v 2 -vf cropdetect=limit=0.08:round=2:skip=0:reset=0 -f null -";
                 Match last = Regex.Matches(Errors(args), @"crop=(\d+):(\d+):(\d+):(\d+)").Cast<Match>().LastOrDefault(); if (last == null) continue;   // black, or not readable
                 int[] v = Enumerable.Range(1, 4).Select(k => int.Parse(last.Groups[k].Value)).ToArray(); if (v[0] == 0 || v[1] == 0) continue;
                 points++; x0 = Math.Min(x0, v[2]); y0 = Math.Min(y0, v[3]); x1 = Math.Max(x1, v[2] + v[0]); y1 = Math.Max(y1, v[3] + v[1]);
+                if ((w - x1 + x0) * 100 < w && (h - y1 + y0) * 100 < h) { Stopped(); return new int[4]; }
             }
             Stopped(); if (points < n / 2) throw new IOException(L.T("Too few readable pictures to recognise the black bars", "Troppo poche immagini leggibili per riconoscere le bande nere"));
             int[] cut = { x0, y0, w - x1, h - y1 };
             for (int i = 0; i < 2; i++) if ((cut[i] + cut[i + 2]) * 100 < (i == 0 ? w : h)) cut[i] = cut[i + 2] = 0;   // under 1%: a thin edge, not a bar
             return cut;
         }
+        // Shape of the picture without the black bars recorded in it, "" = no bars. Fewer points than for hiding them: it is only a mark in the list
+        public string Real(Film f)
+        {
+            string path = Scanner.Media(f); if (Mkv(path)) try { if (Bars.Any(Bars.Get(path))) return ""; } catch (IOException) { }   // already hidden
+            int w, h, points; Frame(new Film { Probe = path }, probe, out w, out h); return Bars.Rest(f.Shape, Measure(path, w, h, f.Seconds, out points, 12), w, h);
+        }
         // What ffmpeg writes about the pictures it reads
-        string Errors(string args)
+        public bool Gentle;   // set by the check of the whole list
+        public static long Far = 400L << 20;   // a picture normally needs a few MB. Without a good index ffmpeg reads the movie from the start, every time
+        public string Errors(string args)
         {
             Stopped(); ProcessStartInfo si = new ProcessStartInfo(ffmpeg, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
             using (Process p = new Process { StartInfo = si })
-                try { p.Start(); lock (childLock) children.Add(p); if (Cancel) try { p.Kill(); } catch { } string text = p.StandardError.ReadToEnd(); p.WaitForExit(); Stopped(); return text; }
+                try { p.Start(); if (Gentle) Os.Background(p); lock (childLock) children.Add(p); if (Cancel) try { p.Kill(); } catch { }
+                    string text; bool far = false;
+                    using (new System.Threading.Timer(x => { if (BytesRead(p) > Far) { far = true; try { p.Kill(); } catch { } } }, null, 100, 250)) { text = p.StandardError.ReadToEnd(); p.WaitForExit(); }
+                    Stopped(); if (far) throw new IOException(L.T("The index of the file is missing or damaged: finding a picture would mean reading the whole movie", "L'indice del file manca o \u00e8 danneggiato: per trovare un'immagine andrebbe letto tutto il film")); return text;
+                }
                 finally { lock (childLock) children.Remove(p); try { if (!p.HasExited) p.Kill(); } catch { } }
         }
 
@@ -504,6 +524,13 @@ namespace MovieQualityChecker
         static T Safely<T>(Func<T> what) { try { return what(); } catch (IndexOutOfRangeException) { throw Odd(); } }
 
         public static bool Any(int[] cut) { return cut.Take(4).Any(x => x != 0); }
+        // Shape of what is left of a picture w x h shown as "whole", "" = nothing to cut
+        public static string Rest(string whole, int[] cut, int w, int h)
+        {
+            string[] s = (whole ?? "").Split(':'); if (s.Length != 2 || !Any(cut)) return "";
+            long cw = w - cut[0] - cut[2], ch = h - cut[1] - cut[3], a = long.Parse(s[0]) * h, b = long.Parse(s[1]) * w; if (a == b) return cw + ":" + ch;
+            return Film.Simple(a * cw, b * ch) ?? Math.Round((double)a * cw / b) + ":" + ch;   // pixels not square
+        }
         // Hidden lines: left, top, right, bottom; then width and height of the whole picture
         public static int[] Get(string path)
         {
