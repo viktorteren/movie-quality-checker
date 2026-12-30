@@ -55,9 +55,9 @@ if ($reopened) {
     Test-It 'while closed: renamed, moved, folder gone' {} $closed
     Check ($Ca::Roots -contains "$R\C\lone renamed.mkv" -and $Sc::Fresh -eq 0) "single file renamed while closed: stays in the index, read $($Sc::Fresh)"
     $lv = Get-F 'lv'
-    Check ((($lv.Columns | ForEach-Object { $_.Name }) -join ' ') -eq 'film hdr tipo video ita eng fra altre tracce durata dim cartella') 'same columns after reopening'
+    Check ((($lv.Columns | ForEach-Object { $_.Name }) -join ' ') -eq 'film hdr tipo video aspetto ita eng fra altre tracce durata dim cartella') 'same columns after reopening'
     Call 'ResetColumns' @()
-    Check ((($lv.Columns | ForEach-Object { $_.Name }) -join ' ') -eq 'film tipo hdr video ita eng rus altre tracce durata dim cartella') 'reset columns'
+    Check ((($lv.Columns | ForEach-Object { $_.Name }) -join ' ') -eq 'film tipo hdr video aspetto ita eng rus altre tracce durata dim cartella') 'reset columns'
     function Get-Tip($col) {
         $b = $lv.Items[0].SubItems[$lv.Columns[$col].Index].Bounds
         $ev = New-Object Windows.Forms.MouseEventArgs([Windows.Forms.MouseButtons]::None, 0, ($b.X + 3), ($b.Y + 3), 0)
@@ -149,7 +149,8 @@ function Test-Pure {
     Check ($Kl::Pick((& $kodi ''), $two, $two[1]) -eq 1 -and $Kl::Pick((& $kodi '{"channels":6,"codec":"ac3","index":1,"language":"en","name":"core"},'), $two, $two[1]) -eq 2 -and $Kl::Pick('', $two, $two[1]) -eq -1) 'Kodi: number of the chosen audio track, also when Kodi lists more tracks'
     $load = $Ca.GetMethod('LoadColumns', [Reflection.BindingFlags]'Static,NonPublic'); $cols = { param($v, $names) $e = [Xml.Linq.XElement]::Parse("<cache $v>" + (-join ($names -split ' ' | ForEach-Object { "<col n=`"$_`" w=`"90`"/>" })) + '</cache>'); [void]$load.Invoke($null, @($e.PSObject.BaseObject)); ($Ca::Columns | ForEach-Object { $_.Key }) -join ' ' }
     $old = 'film tipo ita eng altre video hdr dim cartella'; $mine = 'film ita hdr tipo altre video dim cartella'; $before = $Ca::Columns
-    Check ((& $cols '' $old) -eq 'film tipo hdr video ita eng altre tracce durata dim cartella' -and (& $cols 'hdr="1"' 'film tipo hdr ita eng altre video dim cartella') -eq 'film tipo hdr video ita eng altre tracce durata dim cartella' -and (& $cols 'hdr="4"' $old) -eq $old -and (& $cols 'hdr="3"' $old) -eq 'film tipo ita eng altre tracce video hdr dim cartella' -and (& $cols 'hdr="2"' $old) -eq 'film tipo ita eng altre tracce video hdr durata dim cartella' -and (& $cols '' $mine) -eq 'film ita hdr tipo altre tracce video durata dim cartella') 'HDR and video columns moved once, duration and number of tracks added once, never when the user chose the order'
+    Check ((& $cols '' $old) -eq 'film tipo hdr video aspetto ita eng altre tracce durata dim cartella' -and (& $cols 'hdr="1"' 'film tipo hdr ita eng altre video dim cartella') -eq 'film tipo hdr video aspetto ita eng altre tracce durata dim cartella' -and (& $cols 'hdr="5"' $old) -eq $old -and (& $cols 'hdr="4"' $old) -eq 'film tipo ita eng altre video aspetto hdr dim cartella' -and (& $cols 'hdr="3"' $old) -eq 'film tipo ita eng altre tracce video aspetto hdr dim cartella' -and (& $cols 'hdr="2"' $old) -eq 'film tipo ita eng altre tracce video aspetto hdr durata dim cartella' -and (& $cols '' $mine) -eq 'film ita hdr tipo altre tracce video aspetto durata dim cartella') 'HDR and video columns moved once, duration, number of tracks and aspect ratio added once, never when the user chose the order'
+    $shape = { param($s) $f = New-Object MovieQualityChecker.Film; $f.Shape = $s; $f.RatioLabel.Replace(',', '.') }; $shapes = ($null, '', '3840:2160', '1920:800', '1920:804', '768:576' | ForEach-Object { & $shape $_ }) -join '|'; Check ($shapes -eq '-|-|1.78 (16:9)|2.40 (12:5)|2.39 (1920:804)|1.33 (4:3)') "aspect ratio: $shapes"
     $Ca::Columns = $before
     $quiet = [BitConverter]::ToString([byte[]]$De::Silent($was)); $sound = [BitConverter]::ToString($was)
     Check ($quiet -eq $sound.Replace('83-81-02', '83-81-20') -and $quiet -ne $sound -and $null -eq $De::Silent((New-Object byte[] 50))) 'MIX with Kodi: only the audio tracks are hidden'
@@ -192,17 +193,17 @@ function Test-Pure {
     Check ($film.HdrHelp -clike '*FEL:*' -and $film.HdrHelp -clike '*HDR10:*' -and $film.HdrHelp -cnotlike '*MEL:*') 'HdrHelp of a DV 7 FEL'
 
     New-Item -ItemType Directory "$Dir\hdr" | Out-Null
-    ffmpeg -v error -y -f lavfi -i testsrc=size=160x120:rate=10 -f lavfi -i sine -t 1 -c:v libx265 -pix_fmt yuv420p10le -x265-params "log-level=none:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=403,263" -c:a ac3 "$Dir\hdr\h.mkv"
+    ffmpeg -v error -y -f lavfi -i testsrc=size=160x120:rate=10 -f lavfi -i sine -t 1 -vf setsar=4/3 -c:v libx265 -pix_fmt yuv420p10le -x265-params "log-level=none:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=403,263" -c:a ac3 "$Dir\hdr\h.mkv"
     if ($LASTEXITCODE) { throw 'ffmpeg: h.mkv' }
     $key = $Ca::KeyOf((Get-Item "$Dir\hdr\h.mkv"))
     $null = $Sc::Scan([string[]]@("$Dir\hdr"), $pr, 1, $null, $false, $false)
     Check ($Ca::Get($key).Nits -eq '403/263/1000') "HDR10: brightness read ($($Ca::Get($key).Nits))"
-    $track = $Ca::Get($key).Tracks[0]; $track.Kbps = 1234; $track.Measured = $true; $Ca::Save()
-    $xml = [xml][IO.File]::ReadAllText($env:MQC_CACHE); foreach ($node in $xml.SelectNodes('//f[@n]')) { $node.RemoveAttribute('n'); $node.RemoveAttribute('s') }; $xml.Save($env:MQC_CACHE)
+    $shape0 = $Ca::Get($key).Shape; $track = $Ca::Get($key).Tracks[0]; $track.Kbps = 1234; $track.Measured = $true; $Ca::Save()
+    $xml = [xml][IO.File]::ReadAllText($env:MQC_CACHE); foreach ($node in $xml.SelectNodes('//f[@n]')) { $node.RemoveAttribute('n'); $node.RemoveAttribute('s'); $node.RemoveAttribute('a') }; $xml.Save($env:MQC_CACHE)
     $Ca::Load()
-    Check ($null -eq $Ca::Get($key).Nits -and $Ca::Get($key).Seconds -eq 0) 'file in cache without n and without the duration'
+    Check ($null -eq $Ca::Get($key).Nits -and $Ca::Get($key).Seconds -eq 0 -and $null -eq $Ca::Get($key).Shape) 'file in cache without n, duration and aspect ratio'
     $again = $Sc::Scan([string[]]@("$Dir\hdr"), $pr, 1, $null, $false, $false)
-    Check ($again[0].Nits -eq '403/263/1000' -and $again[0].Tracks[0].Kbps -eq 1234 -and $again[0].Tracks[0].Measured -and $Sc::Fresh -eq 0 -and $Ca::Get($key).Seconds -gt 0) "only the frame and the duration ($($Ca::Get($key).Seconds) s) read again: the measured bitrate stays"
+    Check ($again[0].Nits -eq '403/263/1000' -and $again[0].Tracks[0].Kbps -eq 1234 -and $again[0].Tracks[0].Measured -and $Sc::Fresh -eq 0 -and $Ca::Get($key).Seconds -gt 0 -and $Ca::Get($key).Shape -eq $shape0 -and $shape0 -eq '16:9') "only the frame, the duration ($($Ca::Get($key).Seconds) s) and the aspect ratio ($shape0, pixels not square) read again: the measured bitrate stays"
 }
 
 function Test-Drive {
@@ -313,9 +314,10 @@ function Test-Watch {
     Check (-not $lv.Columns.ContainsKey('rus') -and (Get-Cell 'altre') -like 'rus:*') 'Russian column removed: the track moves to Other languages'
     Call 'ToggleColumn' @('fra')
     Check ($lv.Columns.ContainsKey('fra') -and $lv.Columns['fra'].Text -eq 'French' -and (Get-Cell 'fra') -like 'DD*') 'French column added (code fre), English name'
+    Check ((Get-Cell 'aspetto') -match '^1[.,]33 \(4:3\)$') "aspect ratio in the list: $(Get-Cell 'aspetto')"
     $lv.Columns['hdr'].DisplayIndex = 1; Call 'SaveOrder' @()
     $layout = ($Ca::Columns | ForEach-Object { $_.Key }) -join ' '
-    Check ($layout -eq 'film hdr tipo video ita eng fra altre tracce durata dim cartella') "columns reordered: $layout"
+    Check ($layout -eq 'film hdr tipo video aspetto ita eng fra altre tracce durata dim cartella') "columns reordered: $layout"
     # language missing in the file: chosen from the context menu, kept when the file is read again and renamed
     $item = New-Object Windows.Forms.ToolStripMenuItem
     function Open-Menu($like) { foreach ($i in $lv.Items) { $i.Selected = $i.Tag.Name -like $like }; Call 'FillLanguageMenu' @($item.PSObject.BaseObject) }

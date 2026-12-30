@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.8.0")]
+[assembly: AssemblyVersion("0.7.9.0")]
 
 namespace MovieQualityChecker
 {
@@ -357,7 +357,7 @@ namespace MovieQualityChecker
 
     public class Film
     {        public Film Copy() { return (Film)MemberwiseClone(); }
-        public void Fill(Film k) { Tracks = k.Tracks; Video = k.Video; VideoEst = k.VideoEst; Hdr = k.Hdr; Dv = k.Dv; El = k.El; Nits = k.Nits; Gaps = k.Gaps; Scenes = k.Scenes; Seconds = k.Seconds; }
+        public void Fill(Film k) { Tracks = k.Tracks; Video = k.Video; VideoEst = k.VideoEst; Hdr = k.Hdr; Dv = k.Dv; El = k.El; Nits = k.Nits; Gaps = k.Gaps; Scenes = k.Scenes; Seconds = k.Seconds; Shape = k.Shape; }
         public int Video; public bool VideoEst;   // video kbps; estimated = file total minus the audio
         public string VideoLabel { get { return Video == 0 ? "-" : (VideoEst ? "~ " : "") + (Video / 1000.0).ToString("0.0") + " Mbps"; } }
         // Hdr: HDR10+, HDR10, HLG, SDR, "" = no base layer for screens without Dolby Vision; null = not read yet. Dv: Dolby Vision profile, "" = none
@@ -367,6 +367,25 @@ namespace MovieQualityChecker
         // Gaps: map of the file, null = never checked, "" = fine. Scenes: speaker test result, null = never analysed
         // Seconds: 0 = never read, -1 = the file does not state it
         public string Gaps, Scenes; public double Seconds;
+        // Shape: "width:height" of the picture as shown (DVD pixels are not square), "" = not stated, null = never read. Black bars inside the picture count as picture
+        public string Shape;
+        long[] Sides { get { return string.IsNullOrEmpty(Shape) ? null : Shape.Split(':').Select(long.Parse).ToArray(); } }
+        public double Ratio { get { long[] s = Sides; return s == null ? 0 : (double)s[0] / s[1]; } }
+        // 1.78 (16:9), 2.40 (12:5); without a simple fraction the size itself: 2.39 (1920:804)
+        public string RatioLabel
+        {
+            get
+            {
+                long[] s = Sides; if (s == null) return "-";
+                return Ratio.ToString("0.00") + " (" + (Simple(s[0], s[1]) ?? Shape) + ")";
+            }
+        }
+        // 1920, 1080 -> 16:9; null if the numbers stay above 20
+        public static string Simple(long w, long h)
+        {
+            long a = w, b = h; while (b != 0) { long c = a % b; a = b; b = c; }
+            return Math.Max(w, h) / a <= 20 ? w / a + ":" + h / a : null;
+        }
         static string FEL_HELP { get { return L.T("FEL: the second layer holds extra detail and brightness. Only a few\nplayers use it; the others show the main layer, which is still\nhigh quality.", "FEL: il secondo livello contiene dettagli e luminosit\u00e0 in pi\u00f9. Lo usano\nsolo pochi lettori; gli altri mostrano il livello principale, che resta\ndi alta qualit\u00e0."); } }
         static string MEL_HELP { get { return L.T("MEL: the second layer is almost empty. Even if the player ignores it\nnothing is lost.", "MEL: il secondo livello \u00e8 quasi vuoto. Anche se il lettore lo ignora\nnon si perde nulla."); } }
         public string ElHelp { get { return El == "FEL" ? FEL_HELP : El == "MEL" ? MEL_HELP : ""; } }
@@ -589,10 +608,10 @@ namespace MovieQualityChecker
         public static string[] Excluded = new string[0];
         public static bool Hidden(string p) { return Excluded.Any(x => Under(p, x)); }
         // List columns: id (three letter code for languages) and width, in order. Always replaced as a whole
-        public static readonly KeyValuePair<string, int>[] DefaultColumns = "film:245 tipo:72 hdr:140 video:100 ita:208 eng:208 rus:208 altre:100 tracce:95 durata:72 dim:82 cartella:200".Split(' ')
+        public static readonly KeyValuePair<string, int>[] DefaultColumns = "film:245 tipo:72 hdr:140 video:100 aspetto:115 ita:208 eng:208 rus:208 altre:100 tracce:95 durata:72 dim:82 cartella:200".Split(' ')
             .Select(c => new KeyValuePair<string, int>(c.Split(':')[0], int.Parse(c.Split(':')[1]))).ToArray();
         public static KeyValuePair<string, int>[] Columns = DefaultColumns;
-        public static readonly string[] BASE = { "film", "tipo", "altre", "video", "hdr", "tracce", "durata", "dim", "cartella", "prova" };
+        public static readonly string[] BASE = { "film", "tipo", "altre", "video", "hdr", "aspetto", "tracce", "durata", "dim", "cartella", "prova" };
         public static bool IsLang(string id) { return !BASE.Contains(id) && Regex.IsMatch(id, "^[a-z]{3}$"); }
         static void LoadColumns(XElement root)
         {
@@ -613,6 +632,7 @@ namespace MovieQualityChecker
             }
             if (moved < 3 && c.All(x => x.Key != "durata")) { int at = c.FindIndex(x => x.Key == "dim"); c.Insert(at < 0 ? c.Count : at, DefaultColumns.First(x => x.Key == "durata")); }   // up to 0.7.3 there was no duration: added once
             if (moved < 4 && c.All(x => x.Key != "tracce")) { int at = c.FindIndex(x => x.Key == "altre"); c.Insert(at < 0 ? c.Count : at + 1, DefaultColumns.First(x => x.Key == "tracce")); }   // up to 0.7.5 there was no number of tracks
+            if (moved < 5 && c.All(x => x.Key != "aspetto")) { int at = c.FindIndex(x => x.Key == "video"); c.Insert(at < 0 ? c.Count : at + 1, DefaultColumns.First(x => x.Key == "aspetto")); }   // up to 0.7.8 there was no aspect ratio
             Columns = c.ToArray();
         }
         // An index entry moved by the app stays in the index with its new path
@@ -658,7 +678,7 @@ namespace MovieQualityChecker
                 if (old != null && old.Tracks.Count == f.Tracks.Count)   // file read again: the languages chosen by the user stay, unless the file now states them
                     for (int i = 0; i < f.Tracks.Count; i++)
                         if (old.Tracks[i].Set && f.Tracks[i].Unstated) { f.Tracks[i].Lang = old.Tracks[i].Lang; f.Tracks[i].Guessed = false; f.Tracks[i].Set = true; }
-                map[key] = new Film { Tracks = f.Tracks, Video = f.Video, VideoEst = f.VideoEst, Hdr = f.Hdr, Dv = f.Dv, El = f.El, Nits = f.Nits, Gaps = f.Gaps, Scenes = scenes, Seconds = f.Seconds };
+                map[key] = new Film { Tracks = f.Tracks, Video = f.Video, VideoEst = f.VideoEst, Hdr = f.Hdr, Dv = f.Dv, El = f.El, Nits = f.Nits, Gaps = f.Gaps, Scenes = scenes, Seconds = f.Seconds, Shape = f.Shape };
             }
         }
         // Language chosen by the user, "" = back to not stated. Only in the index: the file is never changed
@@ -696,7 +716,7 @@ namespace MovieQualityChecker
                     Seen.Add(new Film { FullPath = p, Name = Path.GetFileName(p), Key = (string)e.Attribute("k"), Size = (long)e.Attribute("s"), IsDisc = disc, IsAudio = !disc && !Scanner.IsVideo(p) });
                 }
                 foreach (XElement f in r.Elements("f"))
-                    map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("d") == "?" || (string)f.Attribute("d") == "10" ? null : (string)f.Attribute("h") /* "?", "10": older versions could not tell the profile, read it again */, Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Gaps = (string)f.Attribute("gap"), Scenes = (string)f.Attribute("sc"), Seconds = (double?)f.Attribute("s") ?? 0, Tracks = f.Elements("t").Select(t => new Track {
+                    map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("d") == "?" || (string)f.Attribute("d") == "10" ? null : (string)f.Attribute("h") /* "?", "10": older versions could not tell the profile, read it again */, Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Gaps = (string)f.Attribute("gap"), Scenes = (string)f.Attribute("sc"), Seconds = (double?)f.Attribute("s") ?? 0, Shape = (string)f.Attribute("a"), Tracks = f.Elements("t").Select(t => new Track {
                         Lang = Scanner.Norm((string)t.Attribute("l")), Codec = (string)t.Attribute("c"), Profile = (string)t.Attribute("p"), Title = (string)t.Attribute("n"),
                         Ch = (int)t.Attribute("ch"), Guessed = (bool)t.Attribute("g"), Extra = (bool)t.Attribute("x"), Kbps = (int?)t.Attribute("b") ?? 0, Measured = t.Attribute("m") != null, Set = t.Attribute("u") != null }).ToList() };
             }
@@ -708,7 +728,7 @@ namespace MovieQualityChecker
             lock (saving) try
             {
                 XElement r;
-                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 4), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Has3D ? null : new XAttribute("no3d", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Seconds != 0 ? new XAttribute("s", Math.Round(e.Value.Seconds, 2)) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
+                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 5), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Has3D ? null : new XAttribute("no3d", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Seconds != 0 ? new XAttribute("s", Math.Round(e.Value.Seconds, 2)) : null, e.Value.Shape != null ? new XAttribute("a", e.Value.Shape) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
                     e.Value.Tracks.Select(t => new XElement("t", new XAttribute("l", t.Lang), new XAttribute("c", t.Codec), new XAttribute("p", t.Profile), new XAttribute("n", t.Title),
                         new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null, t.Set ? new XAttribute("u", 1) : null)))));
                 Directory.CreateDirectory(Path.GetDirectoryName(FILE));
@@ -798,7 +818,7 @@ namespace MovieQualityChecker
                 if (force || f.Tracks.Count == 0 || f.Video < 0 || (f.Hdr == null && !f.IsAudio))
                 {
                     Current = f.Name;
-                    f.Tracks = new List<Track>(); f.Video = 0; f.Hdr = null; f.Dv = ""; f.El = ""; f.Nits = null; f.Gaps = null; f.Seconds = 0;
+                    f.Tracks = new List<Track>(); f.Video = 0; f.Hdr = null; f.Dv = ""; f.El = ""; f.Nits = null; f.Gaps = null; f.Seconds = 0; f.Shape = null;
                     try { Read(f, probe, force); } catch (Exception ex) { f.Err = ex.Message; }
                     if (f.Err == null && f.Seconds == 0) f.Seconds = -1;
                     if (f.Err == null && f.Key != null) Cache.Put(f.Key, f);
@@ -810,10 +830,11 @@ namespace MovieQualityChecker
                     Current = f.Name;
                     try { ReadFrame(f, probe); if (f.Key != null) Cache.Put(f.Key, f); } catch { }   // the old data stays, retried next time
                 }
-                if (f.Seconds == 0 && f.Err == null && f.Probe != null && !stop())   // read by a version without the duration
+                if (f.IsAudio) f.Shape = "";
+                if ((f.Seconds == 0 || f.Shape == null) && f.Err == null && f.Probe != null && !stop())   // read by a version without the duration or the aspect ratio
                 {
-                    Current = f.Name; string err, xml = RunProbe(probe, "-show_entries format=duration", f, out err);
-                    if (xml != null) { try { f.Seconds = Length(XDocument.Parse(xml).Root.Element("format")); } catch { } if (f.Seconds == 0) f.Seconds = -1; if (f.Key != null) Cache.Put(f.Key, f); }
+                    Current = f.Name; string err, xml = RunProbe(probe, "-select_streams v -show_entries format=duration:stream=" + SHAPE, f, out err);
+                    if (xml != null) { try { XElement x = XDocument.Parse(xml).Root; if (f.Seconds == 0) f.Seconds = Length(x.Element("format")); XElement s = x.Descendants("stream").FirstOrDefault(Moving); if (s != null) f.Shape = ShapeOf(s); } catch { } if (f.Seconds == 0) f.Seconds = -1; if (f.Shape == null) f.Shape = ""; if (f.Key != null) Cache.Put(f.Key, f); }
                 }
                 // Looks for holes and missing ends; not while a movie is playing, next time
                 if (f.IsAudio) f.Gaps = "";
@@ -882,11 +903,20 @@ namespace MovieQualityChecker
         }
 
         static double Length(XElement format) { double s; return format != null && double.TryParse((string)format.Attribute("duration"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out s) ? s : 0; }
+        const string SHAPE = "width,height,sample_aspect_ratio:stream_disposition=attached_pic";
+        static bool Moving(XElement s) { return !s.Elements("disposition").Any(d => (string)d.Attribute("attached_pic") == "1"); }   // not a cover
+        static string ShapeOf(XElement s)
+        {
+            long w = (int?)s.Attribute("width") ?? 0, h = (int?)s.Attribute("height") ?? 0, a, b; if (w <= 0 || h <= 0) return "";
+            string[] pixel = ((string)s.Attribute("sample_aspect_ratio") ?? "").Split(':');
+            if (pixel.Length != 2 || !long.TryParse(pixel[0], out a) || !long.TryParse(pixel[1], out b) || a <= 0 || b <= 0 || a == b) return w + ":" + h;
+            return Film.Simple(w * a, h * b) ?? Math.Max(1, (w * a + b / 2) / b) + ":" + h;
+        }
         public static void Read(Film f, string probe, bool measure)
         {
             if (f.Err != null) return;
             if (f.Name.EndsWith(".iso", StringComparison.OrdinalIgnoreCase)) { f.Err = L.T("ISO disc image: mount it (double click) and scan the drive", "Immagine disco ISO: montala (doppio clic) e analizza l'unit\u00e0"); return; }
-            string err, xml = RunProbe(probe, "-show_entries format=bit_rate,duration:stream=index,id,codec_type,codec_name,profile,channels,bit_rate,color_transfer,pix_fmt:stream_tags=language,title,BPS,BPS-eng:stream_disposition=comment,visual_impaired,attached_pic:stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id", f, out err);
+            string err, xml = RunProbe(probe, "-show_entries format=bit_rate,duration:stream=index,id,codec_type,codec_name,profile,channels,bit_rate,color_transfer,pix_fmt,width,height,sample_aspect_ratio:stream_tags=language,title,BPS,BPS-eng:stream_disposition=comment,visual_impaired,attached_pic:stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id", f, out err);
             if (xml == null) { f.Err = err; return; }
             XElement top = XDocument.Parse(xml).Root, streams = top.Element("streams");
             int total = Kbps(top.Element("format")), video = 0, audios = 0;
@@ -899,8 +929,9 @@ namespace MovieQualityChecker
                 foreach (XElement g in s.Descendants("tag")) if (((string)g.Attribute("key") ?? "").StartsWith("BPS")) { long v; if (long.TryParse((string)g.Attribute("value"), out v)) stat = (int)(v / 1000); }
                 if (total > 0 && stat > total * 1.05) stat = 0;   // statistic left over from a previous file
                 string type = (string)s.Attribute("codec_type");
-                if (type == "video" && video == 0 && !s.Elements("disposition").Any(d => (string)d.Attribute("attached_pic") == "1"))
+                if (type == "video" && video == 0 && Moving(s))
                 {
+                    if (f.Shape == null) f.Shape = ShapeOf(s);
                     video = declared > 0 ? declared : stat;
                     if (f.Hdr == null) ReadHdr(f, probe, s, f.IsDisc && streams.Elements("stream").Any(x => (string)x.Attribute("id") == "0x1015"));
                 }
@@ -930,6 +961,7 @@ namespace MovieQualityChecker
             if (f.Tracks.Count == 0) f.Err = L.T("No audio track found", "Nessuna traccia audio trovata");
             if (f.IsAudio) return;
             if (f.Hdr == null) f.Hdr = "";   // no video stream
+            if (f.Shape == null) f.Shape = "";
             f.VideoEst = video == 0 && total > 0;
             f.Video = f.VideoEst ? Math.Max(0, total - f.Tracks.Sum(t => t.Kbps)) : video;
         }
@@ -1854,6 +1886,7 @@ namespace MovieQualityChecker
                 case "tracce": return L.T("Audio tracks", "Tracce audio");
                 case "video": return "Video";
                 case "hdr": return "HDR";
+                case "aspetto": return "Aspect ratio";
                 case "durata": return L.T("Duration", "Durata");
                 case "dim": return L.T("Size", "Dimensione");
                 case "cartella": return L.T("Folder", "Cartella");
@@ -1896,6 +1929,7 @@ namespace MovieQualityChecker
                 case "hdr": return f.HdrRank * 10000000L + f.Video;   // format and Dolby Vision profile first, then bitrate
                 case "tracce": return f.Tracks.Count;
                 case "durata": return f.Seconds;
+                case "aspetto": return Math.Round(f.Ratio, 2);   // as shown: same ratio, then by name
                 case "dim": return f.Size;
                 case "tipo": return Array.IndexOf(KINDS, f.Kind) * 10000000L + f.Video;   // best type first, then bitrate
                 case "cartella": return f.Dir.ToLowerInvariant();
@@ -1922,6 +1956,7 @@ namespace MovieQualityChecker
                     color = f.IsAudio || f.Err != null || f.Dv == "" && f.HdrRank < 2 ? Color.Gray : f.Dv == "" ? Color.RoyalBlue : f.DvMark.StartsWith("\u2717") ? Color.Chocolate : Color.DarkViolet; break;
                 case "tracce": c.Text = f.Tracks.Count == 0 ? "-" : f.Tracks.Count.ToString(); break;   // all of them, commentary too: it takes space
                 case "durata": c.Text = f.Seconds > 0 ? TimeSpan.FromSeconds(f.Seconds).ToString(@"h\:mm\:ss") : "-"; break;
+                case "aspetto": c.Text = f.RatioLabel; break;
                 case "dim": c.Text = Fmt(f.Size); break;
                 case "cartella": c.Text = Rel(f.Dir); break;
                 case "tipo": c.Text = f.Kind; color = f.Kind == "Blu-ray" ? Color.RoyalBlue : f.Kind == "Remux" ? Color.SeaGreen : f.Kind == "File" || f.Kind == "-" ? Color.Gray : lv.ForeColor; break;
@@ -1942,7 +1977,7 @@ namespace MovieQualityChecker
         // Columns to show now: the saved layout minus the ones this list does not need
         void ShowColumns()
         {
-            var want = Cache.Columns.Where(c => !(cur.ForAudio && (c.Key == "video" || c.Key == "hdr" || c.Key == "tipo" || c.Key == "prova")) && (langCols || !Cache.IsLang(c.Key))).ToList();
+            var want = Cache.Columns.Where(c => !(cur.ForAudio && (c.Key == "video" || c.Key == "hdr" || c.Key == "aspetto" || c.Key == "tipo" || c.Key == "prova")) && (langCols || !Cache.IsLang(c.Key))).ToList();
             if (lv.Columns.Cast<ColumnHeader>().Select(h => h.Name + ":" + h.Width + ":" + h.DisplayIndex).SequenceEqual(want.Select((c, i) => c.Key + ":" + (c.Value + Extra(c.Key)) + ":" + i))) return;
             laying = true; lv.Columns.Clear();
             foreach (var c in want) lv.Columns.Add(Title(c.Key), c.Value + Extra(c.Key), c.Key == "video" || c.Key == "tracce" || c.Key == "durata" || c.Key == "dim" ? HorizontalAlignment.Right : HorizontalAlignment.Left).Name = c.Key;
