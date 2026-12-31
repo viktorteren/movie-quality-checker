@@ -822,8 +822,40 @@ namespace MovieQualityChecker
             track.First(e => e.Id == VIDEO).Data = Join(video); entry.Data = Join(track); byte[] body = Join(tracks), size = Size(body.Length); long left = room - 4 - size.Length - body.Length;
             if (left < 0) throw new IOException(L.T("There is no room for the note in the header of this file", "Nell'intestazione di questo file non c'\u00e8 spazio per l'indicazione"));
             if (left == 1) { size = Size(body.Length, size.Length + 1); left = 0; }
-            IEnumerable<byte> all = Bytes(TRACKS).Concat(size).Concat(body); if (left > 0) all = all.Concat(new byte[] { (byte)VOID }).Concat(left < 10 ? Size(left - 2) : Size(left - 9, 8));   // what is inside an empty space does not matter
+            IEnumerable<byte> all = Bytes(TRACKS).Concat(size).Concat(body); if (left > 0) all = all.Concat(Empty(left));
             return all.ToArray();
+        }
+        // Start of an empty space of this size, at least 2: what is inside does not matter
+        static byte[] Empty(long size) { return new byte[] { (byte)VOID }.Concat(size < 10 ? Size(size - 2) : Size(size - 9, 8)).ToArray(); }
+
+        // Year of the movie: the standard tag DATE_RELEASED, in an element of its own that takes the place of empty space before the pictures. Nothing else moves
+        static byte[] Element(long id, params byte[][] inside) { byte[] all = inside.SelectMany(x => x).ToArray(); return Bytes(id).Concat(Size(all.Length)).Concat(all).ToArray(); }
+        static byte[] Dated(string year) { return Element(0x1254C367, Element(0x7373, Element(0x63C0, Element(0x68CA, new byte[] { 50 })), Element(0x67C8, Element(0x45A3, Encoding.ASCII.GetBytes("DATE_RELEASED")), Element(0x4487, Encoding.ASCII.GetBytes(year))))); }
+        // 0 = takes away the year written here. good: does the file now say that year? If not, the header goes back as it was
+        public static void Year(string path, int year, Func<bool> good)
+        {
+            byte[] tag = Dated(year.ToString("0000")), fresh = null, old; long place = -1; int size = tag.Length;
+            using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) old = Safely(() =>
+            {
+                for (long at = 0; at < f.Length; )
+                {
+                    byte[] b = At(f, at, 16); int p = 0; long id = Id(b, ref p), n = Length(b, ref p); if (id == SEGMENT) { at += p; continue; } if (id == CLUSTER || n < 0) break; long all = p + n;
+                    if (all == size && At(f, at, size - 4).SequenceEqual(tag.Take(size - 4))) { place = at; fresh = year > 0 ? tag : Empty(size); break; }   // written before: same place
+                    if (id == VOID && year > 0 && (all == size || all >= size + 2) && all < 1 << 20) { place = at; fresh = new byte[all]; if (all > size) Empty(all - size).CopyTo(fresh, 0); tag.CopyTo(fresh, all - size); }   // at the end: the first part stays free for the note about the black bars
+                    at += all;
+                }
+                if (fresh == null) throw new IOException(year > 0 ? L.T("There is no room for the year in the header of this file. Put it in the name instead (F2): Movie (1999)", "Nell'intestazione di questo file non c'\u00e8 spazio per l'anno. Mettilo nel nome (F2): Film (1999)") : L.T("This file has no year written by this app", "In questo file non c'\u00e8 un anno scritto da questa app"));
+                return At(f, place, fresh.Length);
+            });
+            Write(path, place, fresh); bool ok = false;
+            try { ok = good(); } finally { if (!ok) Write(path, place, old); }
+            if (!ok) throw new IOException(L.T("The file already states another year in its metadata, or cannot be read: nothing has changed", "Il file dichiara gi\u00e0 un altro anno nei metadati, o non si riesce a leggere: non \u00e8 cambiato niente"));
+        }
+        static void Write(string path, long at, byte[] b)
+        {
+            DateTime written = File.GetLastWriteTimeUtc(path);
+            using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read)) { f.Position = at; f.Write(b, 0, b.Length); f.Flush(true); }
+            try { File.SetLastWriteTimeUtc(path, written); } catch { }
         }
         // A copy made by ffmpeg keeps the hidden lines but not the size on screen
         public static void Keep(string from, string to) { try { int[] cut = Get(from); if (Any(cut)) Set(to, cut); } catch (IOException) { } }

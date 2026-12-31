@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.25.0")]
+[assembly: AssemblyVersion("0.7.26.0")]
 
 namespace MovieQualityChecker
 {
@@ -395,7 +395,7 @@ namespace MovieQualityChecker
 
     public class Film
     {        public Film Copy() { return (Film)MemberwiseClone(); }
-        public void Fill(Film k) { Tracks = k.Tracks; Video = k.Video; VideoEst = k.VideoEst; Hdr = k.Hdr; Dv = k.Dv; El = k.El; Nits = k.Nits; Gaps = k.Gaps; Scenes = k.Scenes; Seconds = k.Seconds; Shape = k.Shape; Real = k.Real; Mostly = k.Mostly; }
+        public void Fill(Film k) { Tracks = k.Tracks; Video = k.Video; VideoEst = k.VideoEst; Hdr = k.Hdr; Dv = k.Dv; El = k.El; Nits = k.Nits; Gaps = k.Gaps; Scenes = k.Scenes; Seconds = k.Seconds; Shape = k.Shape; Real = k.Real; Mostly = k.Mostly; Dated = k.Dated; }
         public int Video; public bool VideoEst;   // video kbps; estimated = file total minus the audio
         public string VideoLabel { get { return Video == 0 ? "-" : (VideoEst ? "~ " : "") + (Video / 1000.0).ToString("0.0") + " Mbps"; } }
         // Hdr: HDR10+, HDR10, HLG, SDR, "" = no base layer for screens without Dolby Vision; null = not read yet. Dv: Dolby Vision profile, "" = none
@@ -405,6 +405,24 @@ namespace MovieQualityChecker
         // Gaps: map of the file, null = never checked, "" = fine. Scenes: speaker test result, null = never analysed
         // Seconds: 0 = never read, -1 = the file does not state it
         public string Gaps, Scenes; public double Seconds;
+        // Dated: year in the metadata of the file, "" = none, null = not read. "~" before it: a date that does not say of what. The date a file was made is not the one of the movie
+        public string Dated;
+        static readonly Regex YEAR = new Regex(@"(?<!\d)(19|20)\d\d(?!\d|[pi](?![a-z])|\s?x\s?\d)", RegexOptions.IgnoreCase);
+        // Year in a name: the last one in brackets, or the last one. Not a future one (Blade Runner 2049), nor a number that opens the name, which is a title (1917)
+        public static int YearIn(string name)
+        {
+            List<Match> l = YEAR.Matches(name ?? "").Cast<Match>().Where(m => int.Parse(m.Value) <= DateTime.Now.Year + 1).ToList();
+            Match best = l.LastOrDefault(m => m.Index > 0 && "([".IndexOf(name[m.Index - 1]) >= 0) ?? l.LastOrDefault(m => m.Index > 0); return best == null ? 0 : int.Parse(best.Value);
+        }
+        // Stated by the file, then from its name, from its folder, or from any other date in the file. 0 = not known
+        public int Year
+        {
+            get
+            {
+                int stated; int.TryParse((Dated ?? "").TrimStart('~'), out stated); if (stated > 0 && Dated[0] != '~') return stated;
+                int n = YearIn(Name); if (n == 0 && !string.IsNullOrEmpty(FullPath)) n = YearIn(Path.GetFileName(Path.GetDirectoryName(FullPath) ?? "")); return n > 0 ? n : stated;
+            }
+        }
         // Shape: "width:height" of the picture as shown (DVD pixels are not square), "" = not stated, null = never read. Black bars inside the picture count as picture
         public string Shape;
         // Real: same, without the black bars recorded in the picture; "" = there are none, null = not checked. Pictures wider than 2:1 have none to look for
@@ -696,10 +714,10 @@ namespace MovieQualityChecker
         public static bool Arriving(string p) { return p != null && Downloads.Any(x => Under(p, x)); }
         public static bool Hidden(string p) { return Excluded.Any(x => Under(p, x)); }
         // List columns: id (three letter code for languages) and width, in order. Always replaced as a whole
-        public static readonly KeyValuePair<string, int>[] DefaultColumns = "film:245 tipo:72 hdr:140 video:100 aspetto:115 ita:208 eng:208 rus:208 altre:100 tracce:95 durata:72 dim:82 cartella:200".Split(' ')
+        public static readonly KeyValuePair<string, int>[] DefaultColumns = "film:245 anno:58 tipo:72 hdr:140 video:100 aspetto:115 ita:208 eng:208 rus:208 altre:100 tracce:95 durata:72 dim:82 cartella:200".Split(' ')
             .Select(c => new KeyValuePair<string, int>(c.Split(':')[0], int.Parse(c.Split(':')[1]))).ToArray();
         public static KeyValuePair<string, int>[] Columns = DefaultColumns;
-        public static readonly string[] BASE = { "film", "tipo", "altre", "video", "hdr", "aspetto", "tracce", "durata", "dim", "cartella", "prova", "picco" };
+        public static readonly string[] BASE = { "film", "anno", "tipo", "altre", "video", "hdr", "aspetto", "tracce", "durata", "dim", "cartella", "prova", "picco" };
         public static bool IsLang(string id) { return !BASE.Contains(id) && Regex.IsMatch(id, "^[a-z]{3}$"); }
         static void LoadColumns(XElement root)
         {
@@ -722,6 +740,7 @@ namespace MovieQualityChecker
             if (moved < 4 && c.All(x => x.Key != "tracce")) { int at = c.FindIndex(x => x.Key == "altre"); c.Insert(at < 0 ? c.Count : at + 1, DefaultColumns.First(x => x.Key == "tracce")); }   // up to 0.7.5 there was no number of tracks
             if (moved < 5 && c.All(x => x.Key != "aspetto")) { int at = c.FindIndex(x => x.Key == "video"); c.Insert(at < 0 ? c.Count : at + 1, DefaultColumns.First(x => x.Key == "aspetto")); }   // up to 0.7.8 there was no aspect ratio
             if (moved < 6 && c.Any(x => x.Key == "prova") && c.All(x => x.Key != "picco")) c.Insert(c.FindIndex(x => x.Key == "prova") + 1, new KeyValuePair<string, int>("picco", 165));   // up to 0.7.18 only the whole movie had a score
+            if (moved < 7 && c.All(x => x.Key != "anno")) c.Insert(c.FindIndex(x => x.Key == "film") + 1, DefaultColumns.First(x => x.Key == "anno"));   // up to 0.7.25 there was no year
             Columns = c.ToArray();
         }
         // An index entry moved by the app stays in the index with its new path
@@ -767,7 +786,7 @@ namespace MovieQualityChecker
                 if (old != null && old.Tracks.Count == f.Tracks.Count)   // file read again: the languages chosen by the user stay, unless the file now states them
                     for (int i = 0; i < f.Tracks.Count; i++)
                         if (old.Tracks[i].Set && f.Tracks[i].Unstated) { f.Tracks[i].Lang = old.Tracks[i].Lang; f.Tracks[i].Guessed = false; f.Tracks[i].Set = true; }
-                map[key] = new Film { Tracks = f.Tracks, Video = f.Video, VideoEst = f.VideoEst, Hdr = f.Hdr, Dv = f.Dv, El = f.El, Nits = f.Nits, Gaps = f.Gaps, Scenes = scenes, Seconds = f.Seconds, Shape = f.Shape, Real = f.Real ?? (old == null ? null : old.Real), Mostly = f.Mostly ?? (old == null ? null : old.Mostly) };
+                map[key] = new Film { Tracks = f.Tracks, Video = f.Video, VideoEst = f.VideoEst, Hdr = f.Hdr, Dv = f.Dv, El = f.El, Nits = f.Nits, Gaps = f.Gaps, Scenes = scenes, Seconds = f.Seconds, Shape = f.Shape, Real = f.Real ?? (old == null ? null : old.Real), Mostly = f.Mostly ?? (old == null ? null : old.Mostly), Dated = f.Dated ?? (old == null ? null : old.Dated) };
             }
         }
         // Language chosen by the user, "" = back to not stated. Only in the index: the file is never changed
@@ -805,7 +824,7 @@ namespace MovieQualityChecker
                     Seen.Add(new Film { FullPath = p, Name = Path.GetFileName(p), Key = (string)e.Attribute("k"), Size = (long)e.Attribute("s"), IsDisc = disc, IsAudio = !disc && !Scanner.IsVideo(p) });
                 }
                 foreach (XElement f in r.Elements("f"))
-                    map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("d") == "?" || (string)f.Attribute("d") == "10" ? null : (string)f.Attribute("h") /* "?", "10": older versions could not tell the profile, read it again */, Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Gaps = (string)f.Attribute("gap"), Scenes = (string)f.Attribute("sc"), Seconds = (double?)f.Attribute("s") ?? 0, Shape = (string)f.Attribute("a"), Real = (string)f.Attribute("r"), Mostly = (string)f.Attribute("m"), Tracks = f.Elements("t").Select(t => new Track {
+                    map[(string)f.Attribute("k")] = new Film { Video = (int?)f.Attribute("b") ?? -1, VideoEst = f.Attribute("e") != null, Hdr = (string)f.Attribute("d") == "?" || (string)f.Attribute("d") == "10" ? null : (string)f.Attribute("h") /* "?", "10": older versions could not tell the profile, read it again */, Dv = (string)f.Attribute("d") ?? "", El = (string)f.Attribute("l") ?? "", Nits = (string)f.Attribute("n"), Gaps = (string)f.Attribute("gap"), Scenes = (string)f.Attribute("sc"), Seconds = (double?)f.Attribute("s") ?? 0, Shape = (string)f.Attribute("a"), Real = (string)f.Attribute("r"), Mostly = (string)f.Attribute("m"), Dated = (string)f.Attribute("y"), Tracks = f.Elements("t").Select(t => new Track {
                         Lang = Scanner.Norm((string)t.Attribute("l")), Codec = (string)t.Attribute("c"), Profile = (string)t.Attribute("p"), Title = (string)t.Attribute("n"),
                         Ch = (int)t.Attribute("ch"), Guessed = (bool)t.Attribute("g"), Extra = (bool)t.Attribute("x"), Kbps = (int?)t.Attribute("b") ?? 0, Measured = t.Attribute("m") != null, Set = t.Attribute("u") != null }).ToList() };
             }
@@ -817,7 +836,7 @@ namespace MovieQualityChecker
             lock (saving) try
             {
                 XElement r;
-                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 6), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), FindBars ? null : new XAttribute("nobars", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Has3D ? null : new XAttribute("no3d", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Downloads.Select(p => new XElement("down", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Seconds != 0 ? new XAttribute("s", Math.Round(e.Value.Seconds, 2)) : null, e.Value.Shape != null ? new XAttribute("a", e.Value.Shape) : null, e.Value.Real != null ? new XAttribute("r", e.Value.Real) : null, e.Value.Mostly != null ? new XAttribute("m", e.Value.Mostly) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
+                lock (map) r = new XElement("cache", new XAttribute("v", "1"), new XAttribute("hdr", 7), new XAttribute("last", LastRoot), Lang == "" ? null : new XAttribute("lang", Lang), Advice ? null : new XAttribute("noadvice", 1), FindBars ? null : new XAttribute("nobars", 1), InfoHeight == 150 ? null : new XAttribute("info", InfoHeight), MixDelay == 0 ? null : new XAttribute("mix", MixDelay), KodiDelay == 0 ? null : new XAttribute("mixkodi", KodiDelay), Kodi == "" ? null : new XAttribute("kodi", Kodi), FidelityFirst ? new XAttribute("order", "fidelity") : null, Has3D ? null : new XAttribute("no3d", 1), Seen.Select(f => new XElement("i", new XAttribute("p", f.FullPath), new XAttribute("k", f.Key), new XAttribute("s", f.Size), f.IsDisc ? new XAttribute("d", 1) : null)), Roots.Select(p => new XElement("root", new XAttribute("p", p), FileRoots.Contains(p) ? new XAttribute("file", "1") : null)), Excluded.Select(p => new XElement("no", new XAttribute("p", p))), Downloads.Select(p => new XElement("down", new XAttribute("p", p))), Columns.Select(c => new XElement("col", new XAttribute("n", c.Key), new XAttribute("w", c.Value))), map.Select(e => new XElement("f", new XAttribute("k", e.Key), e.Value.Video >= 0 ? new XAttribute("b", e.Value.Video) : null, e.Value.VideoEst ? new XAttribute("e", 1) : null, e.Value.Hdr != null ? new XAttribute("h", e.Value.Hdr) : null, e.Value.Dv != "" ? new XAttribute("d", e.Value.Dv) : null, e.Value.El != "" ? new XAttribute("l", e.Value.El) : null, e.Value.Nits != null ? new XAttribute("n", e.Value.Nits) : null, e.Value.Gaps != null ? new XAttribute("gap", e.Value.Gaps) : null, e.Value.Seconds != 0 ? new XAttribute("s", Math.Round(e.Value.Seconds, 2)) : null, e.Value.Shape != null ? new XAttribute("a", e.Value.Shape) : null, e.Value.Real != null ? new XAttribute("r", e.Value.Real) : null, e.Value.Mostly != null ? new XAttribute("m", e.Value.Mostly) : null, e.Value.Dated != null ? new XAttribute("y", e.Value.Dated) : null, e.Value.Scenes != null ? new XAttribute("sc", e.Value.Scenes) : null,
                     e.Value.Tracks.Select(t => new XElement("t", new XAttribute("l", t.Lang), new XAttribute("c", t.Codec), new XAttribute("p", t.Profile), new XAttribute("n", t.Title),
                         new XAttribute("ch", t.Ch), new XAttribute("g", t.Guessed), new XAttribute("x", t.Extra), new XAttribute("b", t.Kbps), t.Measured ? new XAttribute("m", 1) : null, t.Set ? new XAttribute("u", 1) : null)))));
                 Directory.CreateDirectory(Path.GetDirectoryName(FILE));
@@ -926,6 +945,7 @@ namespace MovieQualityChecker
                     Current = f.Name; string err, xml = RunProbe(probe, "-select_streams v -show_entries format=duration:stream=" + SHAPE, f, out err);
                     if (xml != null) { try { XElement x = XDocument.Parse(xml).Root; if (f.Seconds == 0) f.Seconds = Length(x.Element("format")); XElement s = x.Descendants("stream").FirstOrDefault(Moving); if (s != null) f.Shape = ShapeOf(s); } catch { } if (f.Seconds == 0) f.Seconds = -1; if (f.Shape == null) f.Shape = ""; if (f.Key != null) Cache.Put(f.Key, f); }
                 }
+                if (f.Dated == null && f.Year == 0 && f.Err == null && f.Key != null && f.Probe != null && !stop()) try { f.Dated = DateIn(f.Probe, probe); if (f.Dated != null) Cache.Put(f.Key, f); } catch { }   // read by a version without the year
                 // Hiding the bars changes neither date nor size, so the header is read: a few KB, once for each movie marked with bars
                 bool look = false; if (!string.IsNullOrEmpty(f.Real) && !f.Downloading && f.Err == null && f.Key != null && f.Probe != null && f.Probe.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) && !stop()) lock (Headers) look = Headers.Add(f.Key);
                 if (look) try { if (f.Cropped(Bars.Get(f.Probe))) Cache.Put(f.Key, f); } catch { }
@@ -1010,15 +1030,24 @@ namespace MovieQualityChecker
             if (pixel.Length != 2 || !long.TryParse(pixel[0], out a) || !long.TryParse(pixel[1], out b) || a <= 0 || b <= 0 || a == b) return w + ":" + h;
             return Film.Simple(w * a, h * b) ?? Math.Max(1, (w * a + b / 2) / b) + ":" + h;
         }
+        const string DATES = "DATE_RELEASED,DATE,YEAR";
+        static string DateOf(XElement format)
+        {
+            if (format == null) return "";
+            foreach (string k in DATES.Split(',')) foreach (XElement t in format.Descendants("tag").Where(t => k.Equals((string)t.Attribute("key"), StringComparison.OrdinalIgnoreCase))) { Match m = Regex.Match((string)t.Attribute("value") ?? "", @"(?<!\d)(18|19|20)\d\d(?!\d)"); if (m.Success) return (k == "DATE_RELEASED" ? "" : "~") + m.Value; }
+            return "";
+        }
+        // Year in the metadata of a file, see Film.Dated; null = it cannot be read
+        public static string DateIn(string path, string probe) { string err, xml = RunProbe(probe, "-show_entries format_tags=" + DATES, new Film { FullPath = path, Name = Path.GetFileName(path), Probe = path }, out err); return xml == null ? null : DateOf(XDocument.Parse(xml).Root.Element("format")); }
         public static void Read(Film f, string probe, bool measure)
         {
             if (f.Err != null) return;
             if (f.Name.EndsWith(".iso", StringComparison.OrdinalIgnoreCase)) { f.Err = L.T("ISO disc image: mount it (double click) and scan the drive", "Immagine disco ISO: montala (doppio clic) e analizza l'unit\u00e0"); return; }
-            string err, xml = RunProbe(probe, "-show_entries format=bit_rate,duration:stream=index,id,codec_type,codec_name,profile,channels,bit_rate,color_transfer,pix_fmt,width,height,sample_aspect_ratio:stream_tags=language,title,BPS,BPS-eng:stream_disposition=comment,visual_impaired,attached_pic:stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id," + CROP, f, out err);
+            string err, xml = RunProbe(probe, "-show_entries format=bit_rate,duration:format_tags=" + DATES + ":stream=index,id,codec_type,codec_name,profile,channels,bit_rate,color_transfer,pix_fmt,width,height,sample_aspect_ratio:stream_tags=language,title,BPS,BPS-eng:stream_disposition=comment,visual_impaired,attached_pic:stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id," + CROP, f, out err);
             if (xml == null) { f.Err = err; return; }
             XElement top = XDocument.Parse(xml).Root, streams = top.Element("streams");
             int total = Kbps(top.Element("format")), video = 0, audios = 0;
-            f.Seconds = Length(top.Element("format"));
+            f.Seconds = Length(top.Element("format")); f.Dated = DateOf(top.Element("format"));
             Dictionary<int, string> discLang = f.IsDisc ? DiscLanguages(f.Probe) : null;
             HashSet<string> ids = new HashSet<string>(); Dictionary<string, Track> silent = new Dictionary<string, Track>();   // silent: tracks without a stated bitrate
             foreach (XElement s in streams == null ? Enumerable.Empty<XElement>() : streams.Elements("stream"))
@@ -1222,7 +1251,7 @@ namespace MovieQualityChecker
             Action<string, Func<Film, string>> video = (title, value) => add(title, f => f.IsAudio || f.Err != null ? "" : value(f));
             Func<double, string> number = n => n > 0 ? n.ToString("0.00") : ""; Func<string, string> size = s => s == null ? "" : new Film { Shape = s }.RatioLabel.Split('(').Last().TrimEnd(')').Replace(':', 'x');
             Func<Film, string> real = f => f.BarsUnknown ? null : string.IsNullOrEmpty(f.Real) || f.Changes != "" ? f.Shape : f.Real;   // null: black bars not checked. A changing format cannot be cut: it stays as the file is
-            add(L.T("Movie", "Film"), f => f.Name); add(L.T("Type", "Tipo"), f => f.Kind); add("GB", f => (f.Size / 1073741824.0).ToString("0.0"));
+            add(L.T("Movie", "Film"), f => f.Name); add(L.T("Year", "Anno"), f => f.Year > 0 ? f.Year.ToString() : ""); add(L.T("Type", "Tipo"), f => f.Kind); add("GB", f => (f.Size / 1073741824.0).ToString("0.0"));
             add(L.T("Duration", "Durata"), f => f.Seconds > 0 ? TimeSpan.FromSeconds(f.Seconds).ToString(@"h\:mm\:ss") : "");
             video("Video Mbps", f => f.Video > 0 ? (f.Video / 1000.0).ToString("0.0") : ""); video("HDR", f => f.Hdr);
             video("Dolby Vision", f => f.Dv == "" ? "" : "DV " + f.Dv); video(L.T("Dolby Vision layer", "Livello Dolby Vision"), f => f.El); video(L.T("Peak nit", "Picco nit"), f => f.PeakNits > 0 ? f.PeakNits.ToString() : "");
@@ -1884,9 +1913,10 @@ namespace MovieQualityChecker
             ToolStripItem trim = menu.Items.Add(L.T("Remove audio tracks...  (one or more MKV or Blu-ray)", "Togli tracce audio...  (uno o pi\u00f9 MKV o Blu-ray)"), null, (s, e) => RemoveTracks());
             ToolStripItem merge = menu.Items.Add(L.T("Merge two versions...  (select two MKV)", "Unisci due versioni...  (seleziona due MKV)"), null, (s, e) => MergeTracks());
             ToolStripItem bars = menu.Items.Add(L.T("Black bars...  (hide or show, one MKV)", "Bande nere...  (nascondi o mostra, un MKV)"), null, (s, e) => BlackBars());
+            ToolStripItem year = menu.Items.Add(L.T("Year...  (written in the file, one MKV)", "Anno...  (scritto nel file, un MKV)"), null, (s, e) => AskYear());
             menu.Opening += (s, e) =>
             {
-                List<Film> f = Sel(); bool free = !Busy && !moving && probe != null; trim.Enabled = free && f.Any(CanRemove); merge.Enabled = free && copying == null && f.Count == 2 && f.All(CanCopy); bars.Enabled = free && copying == null && f.Count == 1 && CanCrop(f[0]);
+                List<Film> f = Sel(); bool free = !Busy && !moving && probe != null; year.Enabled = free && copying == null && f.Count == 1 && CanCrop(f[0]); trim.Enabled = free && f.Any(CanRemove); merge.Enabled = free && copying == null && f.Count == 2 && f.All(CanCopy); bars.Enabled = free && copying == null && f.Count == 1 && CanCrop(f[0]);
                 bars.Text = f.Count == 1 && f[0].Incomplete ? L.T("Black bars...  (the file is incomplete)", "Bande nere...  (il file \u00e8 incompleto)") : L.T("Black bars...  (hide or show, one MKV)", "Bande nere...  (nascondi o mostra, un MKV)");
                 trim.Text = copying == null ? L.T("Remove audio tracks...  (one or more MKV or Blu-ray)", "Togli tracce audio...  (uno o pi\u00f9 MKV o Blu-ray)") : L.T("Remove audio tracks...  (add to the queue)", "Togli tracce audio...  (metti in coda)");
             };
@@ -2201,6 +2231,7 @@ namespace MovieQualityChecker
             switch (id)
             {
                 case "film": return L.T("Movie", "Film");
+                case "anno": return L.T("Year", "Anno");
                 case "tipo": return L.T("Type", "Tipo");
                 case "altre": return L.T("Other languages (3D)", "Altre lingue (3D)");
                 case "tracce": return L.T("Audio tracks", "Tracce audio");
@@ -2245,6 +2276,7 @@ namespace MovieQualityChecker
             switch (id)
             {
                 case "film": return f.Name.ToLowerInvariant();
+                case "anno": return f.Year;
                 case "altre": return f.OthersBut(shown).Select(t => t.Rank).DefaultIfEmpty(-1).Max();
                 case "video": return f.Video;
                 case "hdr": return f.HdrRank * 10000000L + f.Video;   // format and Dolby Vision profile first, then bitrate
@@ -2278,6 +2310,7 @@ namespace MovieQualityChecker
                 case "hdr":
                     c.Text = f.IsAudio || f.Err != null ? "-" : f.DvMark + f.HdrLabel;
                     color = f.IsAudio || f.Err != null || f.Dv == "" && f.HdrRank < 2 ? Color.Gray : f.Dv == "" ? Color.RoyalBlue : f.DvMark.StartsWith("\u2717") ? Color.Chocolate : Color.DarkViolet; break;
+                case "anno": c.Text = f.Year > 0 ? f.Year.ToString() : "-"; if (f.Year == 0) color = Color.Silver; break;
                 case "tracce": c.Text = f.Tracks.Count == 0 ? "-" : f.Tracks.Count.ToString(); break;   // all of them, commentary too: it takes space
                 case "durata": c.Text = f.Seconds > 0 ? TimeSpan.FromSeconds(f.Seconds).ToString(@"h\:mm\:ss") : "-"; break;
                 case "aspetto":
@@ -3501,15 +3534,38 @@ namespace MovieQualityChecker
                 if (!again) return;
             }
         }
-        // New name without the extension, null = cancelled
-        string AskName(Film f, string name)
+        // Year of the movie, written in the file. Empty = takes away the one written here
+        void AskYear()
         {
-            using (Form d = new Form { Text = L.T("Rename", "Rinomina"), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = new Font("Segoe UI", 9.5f) })
+            List<Film> s = Sel(); if (s.Count != 1 || Busy || moving || probe == null || copying != null || !CanCrop(s[0])) return; Film f = s[0]; string text = f.Year > 0 ? f.Year.ToString() : ""; int year;
+            do
+            {
+                year = 0; text = AskText(L.T("Year", "Anno"), f.Name + "\n\n" + L.T("Year of the movie. It is written in the file, where other programs can read it too: size, date, picture and sound stay the same. Leave it empty to take away a year written here.\n\nIf you are still sharing this file with a torrent program, it will no longer match the original.", "Anno del film. Viene scritto nel file, dove lo leggono anche altri programmi: dimensione, data, immagine e audio non cambiano. Lascialo vuoto per togliere un anno scritto da qui.\n\nSe stai ancora condividendo il file con un programma torrent, non corrisponder\u00e0 pi\u00f9 all'originale."), text, L.T("Write", "Scrivi"));
+                if (text == null) return; text = text.Trim();
+            } while (text != "" && !(int.TryParse(text, out year) && year >= 1880 && year <= DateTime.Now.Year + 5));
+            WriteYear(f, year);
+        }
+        void WriteYear(Film film, int year)
+        {
+            StopQuiet(); moving = true; string path = film.FullPath, name = film.Name, found = null; Cursor = Cursors.AppStarting;
+            Task.Factory.StartNew(() => { Bars.Year(path, year, () => year == 0 || Scanner.DateIn(path, probe) == year.ToString()); found = Scanner.DateIn(path, probe); }).ContinueWith(t =>
+            {
+                moving = false; Cursor = Cursors.Default; if (IsDisposed) return;
+                if (t.IsFaulted) { MessageBox.Show(this, name + "\n\n" + t.Exception.GetBaseException().Message, "Movie quality checker", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                foreach (Film f in films.Where(f => f.FullPath.Equals(path, StringComparison.OrdinalIgnoreCase))) { f.Dated = found ?? ""; if (f.Key != null) Cache.Put(f.Key, f); }
+                Cache.Save(); FillList(); lblStatus.Text = (year > 0 ? L.T("Year written: ", "Anno scritto: ") + year : L.T("Year taken away", "Anno tolto")) + "  -  " + name;
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+        // New name without the extension, null = cancelled
+        string AskName(Film f, string name) { return AskText(L.T("Rename", "Rinomina"), f.IsDisc ? L.T("New name of the folder:", "Nuovo nome della cartella:") : string.Format(L.T("New name ({0} stays). Subtitles and audio tracks with the same name are renamed too.", "Nuovo nome ({0} resta). Vengono rinominati anche i sottotitoli e le tracce audio con lo stesso nome."), Path.GetExtension(f.FullPath)), name, L.T("Rename", "Rinomina")); }
+        string AskText(string title, string question, string value, string yes)
+        {
+            using (Form d = new Form { Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = new Font("Segoe UI", 9.5f) })
             {
                 FlowLayoutPanel box = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Padding = new Padding(12) };
-                box.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(620, 0), Text = f.IsDisc ? L.T("New name of the folder:", "Nuovo nome della cartella:") : string.Format(L.T("New name ({0} stays). Subtitles and audio tracks with the same name are renamed too.", "Nuovo nome ({0} resta). Vengono rinominati anche i sottotitoli e le tracce audio con lo stesso nome."), Path.GetExtension(f.FullPath)) });
-                TextBox text = new TextBox { Width = 620, Text = name };
-                Button ok = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = L.T("Rename", "Rinomina"), DialogResult = DialogResult.OK }, no = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = L.T("Cancel", "Annulla"), DialogResult = DialogResult.Cancel };
+                box.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(620, 0), UseMnemonic = false, Text = question });
+                TextBox text = new TextBox { Width = 620, Text = value };
+                Button ok = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = yes, DialogResult = DialogResult.OK }, no = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = L.T("Cancel", "Annulla"), DialogResult = DialogResult.Cancel };
                 FlowLayoutPanel buttons = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink }; buttons.Controls.Add(ok); buttons.Controls.Add(no);
                 box.Controls.Add(text); box.Controls.Add(buttons); d.Controls.Add(box); d.AcceptButton = ok; d.CancelButton = no;
                 d.Shown += (s, e) => { text.Focus(); text.SelectAll(); };
