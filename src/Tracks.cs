@@ -53,8 +53,8 @@ namespace MovieQualityChecker
         public static Film Read(string path, string probe, out int width, out int height)
         {
             width = height = 0;
-            if (!File.Exists(path)) throw new IOException(L.T("File not found: ", "File non trovato: ") + path);
-            Film f = new Film { FullPath = path, Name = Path.GetFileName(path), Probe = path, Size = new FileInfo(path).Length, Hdr = null };
+            bool disc = Directory.Exists(path); if (!disc && !File.Exists(path)) throw new IOException(L.T("File not found: ", "File non trovato: ") + path);
+            Film f = new Film { FullPath = path, Name = Path.GetFileName(path), IsDisc = disc, Probe = disc ? null : path, Size = Disc.Size(path), Hdr = null }; if (disc) f.Probe = Scanner.Media(f);
             try { Scanner.Read(f, probe, false); }
             catch (Exception ex) { throw new IOException(L.T("Could not read the file: ", "Non riesco a leggere il file: ") + ex.Message); }
             if (f.Err != null) throw new IOException(f.Err);
@@ -87,14 +87,18 @@ namespace MovieQualityChecker
             return new Source { Path = path, Size = f.Length, Written = f.LastWriteTimeUtc.Ticks };
         }
 
-        void CheckTarget(string target, IList<Source> sources)
+        // need: bytes of the new file, if known better than all the sources together
+        void CheckTarget(string target, IList<Source> sources, long need = 0)
         {
             if (!Mkv(target)) throw new IOException(L.T("The target must be an MKV file", "Il file di destinazione deve essere MKV"));
             if (File.Exists(target)) throw new IOException(L.T("The target file already exists", "Il file di destinazione esiste gi\u00e0"));
-           try
+            Room(target, need == 0 ? sources.Sum(s => s.Size) : need);
+        }
+        static void Room(string target, long need)
+        {
+            try
             {
                 string root = Path.GetPathRoot(Path.GetFullPath(target));
-                long need = sources.Sum(s => s.Size);
                 if (root != null && new DriveInfo(root).AvailableFreeSpace < need)
                     throw new IOException(string.Format(Inv, L.T("Not enough free space: {0:0.0} GB are needed", "Spazio libero insufficiente: servono {0:0.0} GB"), need / 1073741824.0));
             }
@@ -240,6 +244,45 @@ namespace MovieQualityChecker
             catch (Exception ex) { if (mine) Remove(part); if (Cancel) throw new OperationCanceledException(); if (ex is IOException) throw; throw new IOException(L.T("Could not copy the tracks: ", "Non riesco a copiare le tracce: ") + ex.Message); }
         }
 
+        // The same for a Blu-ray folder: the new one is a whole disc, without the packets of the tracks left out
+        public string Trim(Film f, ICollection<int> keep, string target)
+        {
+            string part = target + ".mqc.part"; bool mine = false;
+            try
+            {
+                Stopped(); Step = L.T("Making the new disc", "Creo il nuovo disco"); Percent = 0;
+                string main = Path.GetFileNameWithoutExtension(f.Probe), bdmv = Path.GetDirectoryName(Path.GetDirectoryName(f.Probe)); List<Track> audio = Kept(f, keep); List<int> left = f.Tracks.Except(audio).Select(t => t.Pid).ToList();
+                if (audio.Count == 0) throw new IOException(L.T("Keep at least one audio track", "Conserva almeno una traccia audio"));
+                if (Directory.Exists(target) || Directory.Exists(part)) throw new IOException(L.T("The target folder already exists: ", "La cartella di destinazione esiste gi\u00e0: ") + (Directory.Exists(target) ? target : part));
+                if (Directory.Exists(Path.Combine(bdmv, "STREAM", "SSIF"))) throw new IOException(L.T("3D discs are not supported", "I dischi 3D non sono supportati"));
+                // A movie can be split into several files, joined by a playlist: the same tracks leave all of them
+                HashSet<string> clips = new HashSet<string> { main }; foreach (string x in Directory.GetFiles(Path.Combine(bdmv, "PLAYLIST"), "*.mpls")) { List<string> l = Disc.Clips(File.ReadAllBytes(x)); if (l.Contains(main)) clips.UnionWith(l); }
+                Dictionary<string, Disc.Clip> thin = new Dictionary<string, Disc.Clip>();
+                foreach (string x in clips) { Disc.Clip c = new Disc.Clip(File.ReadAllBytes(Path.Combine(bdmv, "CLIPINF", x + ".clpi")), left); if (c.Gone.Count > 0) thin[x] = c; }
+                if (!thin.ContainsKey(main) || thin[main].Gone.Count != left.Count) throw Disc.Odd();
+                List<FileInfo> files = new DirectoryInfo(f.FullPath).GetFiles("*", SearchOption.AllDirectories).OrderBy(x => x.Extension.ToLowerInvariant() != ".m2ts").ToList(); long all = Math.Max(1, files.Sum(x => x.Length)), done = 0; Room(target, all);
+                mine = true; Directory.CreateDirectory(part); foreach (string d in Directory.GetDirectories(f.FullPath, "*", SearchOption.AllDirectories)) Directory.CreateDirectory(part + d.Substring(f.FullPath.Length));
+                foreach (FileInfo x in files)   // the movie files first: the tables need the new position of each packet
+                {
+                    string to = part + x.FullName.Substring(f.FullPath.Length), kind = x.Extension.ToLowerInvariant(); Disc.Clip c; thin.TryGetValue(Path.GetFileNameWithoutExtension(x.Name), out c);
+                    Action<int> step = n => { Stopped(); done += n; Percent = (float)Math.Min(99, 100.0 * done / all); };
+                    if (kind == ".m2ts") Disc.Filter(x.FullName, to, c, step);
+                    else if (kind == ".clpi" && c != null) File.WriteAllBytes(to, c.Table());
+                    else if (kind == ".mpls") File.WriteAllBytes(to, Disc.Playlist(File.ReadAllBytes(x.FullName), n => thin.ContainsKey(n) ? thin[n].Gone : null));
+                    else { Stopped(); File.Copy(x.FullName, to); }
+                }
+                Unchanged(files.Select(x => new Source { Path = x.FullName, Size = x.Length, Written = x.LastWriteTimeUtc.Ticks }));
+                Step = L.T("Checking the new disc", "Controllo il nuovo disco"); Film now = new Film { FullPath = part, Name = f.Name, IsDisc = true, Probe = part + f.Probe.Substring(f.FullPath.Length) }; Scanner.Read(now, probe, false);
+                if (now.Err != null || !now.Tracks.Select(t => t.Pid).OrderBy(p => p).SequenceEqual(audio.Select(t => t.Pid).OrderBy(p => p)) || Math.Abs(now.Seconds - f.Seconds) > .5) throw new IOException(L.T("The new disc does not match the original", "Il nuovo disco non corrisponde all'originale"));
+                Percent = 100; Stopped(); return part;
+            }
+            catch (Exception ex)
+            {
+                if (mine) try { Directory.Delete(part, true); } catch { }
+                if (Cancel || ex is OperationCanceledException) throw new OperationCanceledException(); if (ex is IOException) throw; throw new IOException(L.T("Could not copy the disc: ", "Non riesco a copiare il disco: ") + ex.Message);
+            }
+        }
+
         static Track Reference(Film a, Film b, out Track other)
         {
             foreach (Track t in a.Tracks.Where(t => !t.Extra && !t.Unstated))
@@ -256,9 +299,10 @@ namespace MovieQualityChecker
             shift = 0; string part = target + ".mqc.part"; bool mine = false;
             try
             {
-                Source sa = CheckSource(a), sb = CheckSource(b); CheckTarget(target, new Source[] { sa, sb });
+                Source sa = CheckSource(a), sb = CheckSource(b);
                 int wa, ha, wb, hb; Film fa = Read(a, probe, out wa, out ha), fb = Read(b, probe, out wb, out hb);
                 List<Track> aa = Kept(fa, keepA), bb = Kept(fb, keepB); if (aa.Count + bb.Count == 0) throw new IOException(L.T("Keep at least one audio track", "Conserva almeno una traccia audio"));
+                CheckTarget(target, new Source[] { sa, sb }, bb.Any(t => t.Kbps == 0) ? 0 : sa.Size + (long)(bb.Sum(t => TrackChoice.Bytes(fb, t)) * 1.1) + (1L << 30));   // one movie, the added tracks, and some room
                 Track rb; Track ra = Reference(fa, fb, out rb); if (ra == null || rb == null) throw new IOException(L.T("There is no audio track to align", "Non c'\u00e8 una traccia audio da allineare"));
                 Step = L.T("Aligning the two files", "Allineamento dei due file"); shift = Align(a, ra.Stream, b, rb.Stream, Math.Min(fa.Seconds, fb.Seconds));
                 int subA = SubtitleCount(probe, a), subB = subtitlesOfB ? SubtitleCount(probe, b) : 0;
@@ -441,6 +485,10 @@ namespace MovieQualityChecker
         public readonly CheckBox Subtitles = new CheckBox { AutoSize = true, Checked = true, Text = L.T("Also the subtitles of the other file", "Anche i sottotitoli dell'altro file") };
         public readonly bool Forever;   // the original would not go to the Recycle Bin
         public readonly CheckBox Replace = new CheckBox { AutoSize = true, MaximumSize = new Size(860, 0) };
+        // Where the merged file goes, null = next to the video. Pick: shows the choice of a folder, starting from the given one
+        public string Folder; public Func<string, string> Pick;
+        readonly Label where = new Label { AutoSize = true, UseMnemonic = false, MaximumSize = new Size(730, 0), Margin = new Padding(3, 7, 3, 0) };
+        public string Where { get { return Folder ?? Path.GetDirectoryName(from[Video].FullPath); } }
         public int Video { get { return video[1] != null && video[1].Checked ? 1 : 0; } }
         public int[] Kept(int file) { return Enumerable.Range(0, tracks.Count).Where(i => owner[i] == file && List.GetItemChecked(i)).Select(i => tracks[i].Stream).ToArray(); }
 
@@ -456,9 +504,10 @@ namespace MovieQualityChecker
             return a.HdrRank != b.HdrRank ? (a.HdrRank > b.HdrRank ? 0 : 1) : a.Video >= b.Video ? 0 : 1;
         }
         // Never the name of a file that exists
-        public static string NewName(string movie, string more)
+        public static string NewName(string movie, string more, string folder = null, bool disc = false)
         {
-            string stem = Path.Combine(Path.GetDirectoryName(movie), Path.GetFileNameWithoutExtension(movie) + " (" + more), path = stem + ").mkv"; for (int n = 2; File.Exists(path); n++) path = stem + " " + n + ").mkv"; return path;
+            if (disc) { string to = movie + " (" + more, dir = to + ")"; for (int n = 2; Directory.Exists(dir); n++) dir = to + " " + n + ")"; return dir; }
+            string stem = Path.Combine(folder ?? Path.GetDirectoryName(movie), Path.GetFileNameWithoutExtension(movie) + " (" + more), path = stem + ").mkv"; for (int n = 2; File.Exists(path); n++) path = stem + " " + n + ").mkv"; return path;
         }
         public static long Bytes(Film f, Track t) { return (long)(t.Kbps * 125.0 * f.Seconds); }
 
@@ -483,13 +532,19 @@ namespace MovieQualityChecker
                 for (int i = 0; i < from[k].Tracks.Count; i++) { Track t = from[k].Tracks[i]; owner.Add(k); tracks.Add(t); List.Items.Add((merge ? (k + 1) + ":  " : "") + (t.Lang == "" ? L.T("Language not stated", "Lingua non dichiarata") : MainForm.Title(t.Lang)) + ",  " + t.Label + (t.Kbps > 0 ? ",  " + MainForm.Fmt(Bytes(from[k], t)) : "") + (t.Title == "" ? "" : ",  \"" + t.Title + "\""), merge || on[i]); }
             }
             List.Height = Math.Min(16, tracks.Count + 1) * (List.ItemHeight + 3) + 8; List.ItemCheck += (s, e) => Total(e.Index, e.NewValue == CheckState.Checked); box.Controls.Add(List);
-            if (merge) box.Controls.Add(Subtitles);
+            if (merge)
+            {
+                box.Controls.Add(Subtitles);
+                Button browse = new Button { AutoSize = true, Text = L.T("Save in...", "Salva in...") }; browse.Click += (s, e) => { string d = Pick == null ? null : Pick(Where); if (d != null) { Folder = d; Total(-1, false); } };
+                FlowLayoutPanel row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false }; row.Controls.Add(browse); row.Controls.Add(where); box.Controls.Add(row);
+            }
             else
             {
                 Forever = !Mover.HasBin(from[0].FullPath);
                 Replace.Text = !Forever ? L.T("Replace the original when the new file is ready and checked. The original goes to the Recycle Bin.", "Sostituisci l'originale quando il nuovo file \u00e8 pronto e controllato. L'originale va nel Cestino.")
                     : L.T("Replace the original when the new file is ready and checked. The original will be DELETED FOR GOOD: that drive has no Recycle Bin, or the movie is too large for it.", "Sostituisci l'originale quando il nuovo file \u00e8 pronto e controllato. L'originale verr\u00e0 ELIMINATO PER SEMPRE: su quel disco non c'\u00e8 il Cestino, o il film \u00e8 troppo grande per starci."); box.Controls.Add(Replace);
             }
+            if (from[0].IsDisc) say(L.T("The result is still a Blu-ray folder, with menus and Dolby Vision. The menu of the disc may then start the wrong language: choose the track in the player.", "Il risultato resta una cartella Blu-ray, con menu e Dolby Vision. Il menu del disco potrebbe per\u00f2 avviare la lingua sbagliata: scegli la traccia nel lettore."));
             box.Controls.Add(total); box.Controls.Add(warning);
             FlowLayoutPanel buttons = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 8, 0, 0) }; Button no = new Button { AutoSize = true, MinimumSize = new Size(110, 28), Text = count == null ? L.T("Cancel", "Annulla") : L.T("Skip this movie", "Salta questo film"), DialogResult = DialogResult.Cancel };
             buttons.Controls.Add(ok); buttons.Controls.Add(no); box.Controls.Add(buttons); Controls.Add(box); AcceptButton = ok; CancelButton = no; Total(-1, false);
@@ -500,8 +555,175 @@ namespace MovieQualityChecker
             bool merge = from.Length == 2; bool[] kept = Enumerable.Range(0, tracks.Count).Select(i => i == changing ? on : List.GetItemChecked(i)).ToArray(); long size = from[Video].Size, less = 0;
             for (int i = 0; i < kept.Length; i++) { long n = Bytes(from[owner[i]], tracks[i]); if (owner[i] == Video && !kept[i]) less += n; else if (owner[i] != Video && kept[i]) size += n; }
             total.Text = L.T("New file: about ", "Nuovo file: circa ") + MainForm.Fmt(size - less) + (merge ? "" : ",  " + MainForm.Fmt(less) + L.T(" less", " in meno")) + "\n" + L.T("Nothing is re-encoded. The app first checks that the file is complete, then makes a new one and checks it.", "Niente viene ricodificato. L'app controlla prima che il file sia completo, poi ne crea uno nuovo e lo controlla.");
+            if (merge)
+            {
+                string free = ""; try { free = L.T("\nFree there: ", "\nSpazio libero: ") + MainForm.Fmt(new DriveInfo(Path.GetPathRoot(Where)).AvailableFreeSpace); } catch { }   // not known for a network path
+                where.Text = Where + free;
+            }
             warning.Text = !kept.Contains(true) ? L.T("Keep at least one audio track.", "Tieni almeno una traccia audio.") : tracks.Any(t => t.Is3D) && !tracks.Where((t, i) => kept[i]).Any(t => t.Is3D) ? L.T("You are removing the only Atmos or DTS:X sound.", "Stai togliendo l'unico audio Atmos o DTS:X.") : "";
             ok.Enabled = kept.Contains(true) && (merge || kept.Contains(false));
+        }
+    }
+
+    // Leaves audio tracks out of a Blu-ray folder: the packets of the other tracks, their times, the menus and the chapters stay the same. What changes with them is
+    // the table with the packet of each moment (CLIPINF) and the list of the tracks (PLAYLIST). Big-endian numbers; layouts as read by libbluray
+    public static class Disc
+    {
+        const int PACKET = 192, UNIT = 32;
+        static int U16(byte[] b, int p) { return b[p] << 8 | b[p + 1]; }
+        static long U32(byte[] b, int p) { return ((long)U16(b, p) << 16) + U16(b, p + 2); }
+        static void Put(byte[] b, int p, long v, int n) { while (n-- > 0) { b[p + n] = (byte)v; v >>= 8; } }
+        static byte[] Cut(byte[] b, List<int[]> cuts) { List<byte> r = new List<byte>(); int at = 0; foreach (int[] c in cuts.OrderBy(c => c[0])) { r.AddRange(b.Skip(at).Take(c[0] - at)); at = c[0] + c[1]; } r.AddRange(b.Skip(at)); return r.ToArray(); }
+        public static IOException Odd() { return new IOException(L.T("This disc is not of a type I can change", "Questo disco non \u00e8 di un tipo che so modificare")); }
+        static IOException Broken(string file) { return new IOException(Path.GetFileName(file) + ": " + L.T("incomplete, still downloading or encrypted", "incompleto, ancora in download o cifrato")); }
+        // Bytes of a movie: for a disc the sum of its video files, as in the list
+        public static long Size(string path) { return Directory.Exists(path) ? new DirectoryInfo(Path.Combine(path, "BDMV", "STREAM")).GetFiles("*.m2ts").Sum(x => x.Length) : new FileInfo(path).Length; }
+
+        static List<int> Items(byte[] m)
+        {
+            if (m.Length < 40 || Encoding.ASCII.GetString(m, 0, 4) != "MPLS") throw Odd();
+            List<int> r = new List<int>(); int p = (int)U32(m, 8), n = U16(m, p + 6); p += 10; for (; n > 0; n--) { r.Add(p); p += 2 + U16(m, p); } return r;
+        }
+        static string Name(byte[] m, int item) { return Encoding.ASCII.GetString(m, item + 2, 5); }
+        public static List<string> Clips(byte[] m) { return Items(m).Select(i => Name(m, i)).ToList(); }
+
+        // The playlist without the tracks that each of its files has lost
+        public static byte[] Playlist(byte[] m, Func<string, HashSet<int>> gone)
+        {
+            byte[] b = (byte[])m.Clone(); List<int[]> cuts = new List<int[]>(); int total = 0;
+            foreach (int item in Items(m))
+            {
+                HashSet<int> pids = gone(Name(m, item)); if (pids == null) continue; if ((m[item + 12] & 0x10) != 0) throw new IOException(L.T("Movies with several angles are not supported", "I film con pi\u00f9 angolazioni non sono supportati"));
+                int s = item + 34, p = s + 16, before = cuts.Count; List<int> first = new List<int>(), second = new List<int>();   // new number of each track, 0 = left out
+                Func<int> next = () => { int at = p; p += 1 + m[p]; p += 1 + m[p]; return at; };
+                Func<int, List<int>, bool> leaves = (at, l) => { bool x = m[at + 1] == 1 && pids.Contains(U16(m, at + 2)); l.Add(x ? 0 : l.Count(k => k > 0) + 1); return x; };
+                Action<List<int>> links = l =>   // numbers of the tracks that can play together with this one
+                {
+                    int n = m[p], at = p + 2, end = at + n + n % 2;
+                    if (l != null)
+                    {
+                        byte[] k = m.Skip(at).Take(n).Select(v => v > 0 && v <= l.Count ? (byte)l[v - 1] : v).Where(v => v > 0).ToArray(); b[p] = (byte)k.Length; k.CopyTo(b, at); int size = k.Length + k.Length % 2; if (size > k.Length) b[at + k.Length] = 0;
+                        if (at + size < end) cuts.Add(new int[] { at + size, end - at - size });
+                    }
+                    p = end;
+                };
+                for (int i = 0; i < m[s + 4]; i++) next();
+                for (int i = 0; i < m[s + 5]; i++) { int at = next(); if (leaves(at, first)) cuts.Add(new int[] { at, p - at }); }
+                for (int i = 0; i < m[s + 6] + m[s + 10] + m[s + 7]; i++) next();   // subtitles and menus
+                for (int i = 0; i < m[s + 8]; i++) { int at = next(); if (leaves(at, second)) { links(null); cuts.Add(new int[] { at, p - at }); } else links(first); }
+                for (int i = 0; i < m[s + 9]; i++) { next(); links(second); links(null); }
+                if (p > s + 2 + U16(m, s)) throw Odd();
+                b[s + 5] = (byte)first.Count(k => k > 0); b[s + 8] = (byte)second.Count(k => k > 0);
+                int less = cuts.Skip(before).Sum(c => c[1]); total += less; Put(b, s, U16(m, s) - less, 2); Put(b, item, U16(m, item) - less, 2);
+            }
+            int list = (int)U32(m, 8); Put(b, list, U32(m, list) - total, 4); foreach (int at in new int[] { 12, 16 }) if (U32(m, at) > list) Put(b, at, U32(m, at) - total, 4);
+            return Cut(b, cuts);
+        }
+
+        // One video file of the disc, with its table
+        public class Clip
+        {
+            readonly byte[] c; public readonly HashSet<int> Gone = new HashSet<int>(); public readonly int Pmt; public readonly long[] Old, New; public readonly long Before; public long Packets;   // Old, New: numbers of the packets named in the table, before and after. Before, Packets: how many there are
+            public Clip(byte[] table, ICollection<int> left)
+            {
+                c = table; if (c.Length < 60 || Encoding.ASCII.GetString(c, 0, 4) != "HDMV") throw Odd(); Before = U32(c, 56);
+                List<int> audio = Streams().Where(s => s[3] >= 0x80 && s[3] <= 0x86 || s[3] == 0xA1 || s[3] == 0xA2).Select(s => s[2]).Distinct().ToList(); if (audio.Any(p => !left.Contains(p))) Gone.UnionWith(audio.Where(left.Contains));   // never a file without sound
+                List<int> programs = Programs(); if (programs.Count != 1 && Gone.Count > 0) throw Odd(); Pmt = programs.Count == 0 ? -1 : U16(c, programs[0] + 4);
+                HashSet<long> n = new HashSet<long>(); foreach (int p in Numbers()) n.Add(U32(c, p)); Moments(x => { n.Add(x); return x; }); Old = n.OrderBy(x => x).ToArray(); New = new long[Old.Length];
+            }
+            List<int> Programs() { List<int> r = new List<int>(); int p = (int)U32(c, 12), k = c[p + 5]; p += 6; for (; k > 0; k--) { r.Add(p); int n = c[p + 6]; p += 8; for (; n > 0; n--) p += 3 + c[p + 2]; } return r; }
+            List<int[]> Streams() { List<int[]> r = new List<int[]>(); foreach (int g in Programs()) { int p = g + 8; for (int n = c[g + 6]; n > 0; n--) { r.Add(new int[] { p, 3 + c[p + 2], U16(c, p), c[p + 3], g }); p += 3 + c[p + 2]; } } return r; }   // place, size, id, type, program
+            // Where the packet numbers are, apart from the moments
+            List<int> Numbers()
+            {
+                List<int> r = Programs(); int p = (int)U32(c, 8), n = c[p + 5]; p += 6;
+                for (; n > 0; n--) { r.Add(p); int k = c[p + 4]; p += 6; for (; k > 0; k--) { r.Add(p + 2); p += 14; } } return r;
+            }
+            // Table of the moments with other packet numbers. Each has a coarse entry, shared by those with the same upper bits of time and number, and a fine one
+            public byte[] Moments(Func<long, long> move)
+            {
+                int q = (int)U32(c, 16), size = (int)U32(c, q); if (size == 0) return new byte[4]; if ((c[q + 5] & 15) != 1) throw Odd();
+                int map = q + 6, n = c[map + 1]; List<byte> r = new List<byte>(c.Skip(map).Take(2 + 12 * n)); byte[] head = r.ToArray(); r.Clear();
+                for (int i = 0; i < n; i++)
+                {
+                    int e = map + 2 + 12 * i; long v = (long)U16(c, e + 2) << 32 | U32(c, e + 4); int many = (int)(v >> 18 & 0xFFFF), fines = (int)(v & 0x3FFFF), t = map + (int)U32(c, e + 8), at = t + (int)U32(c, t); byte[] fine = new byte[4 * fines]; List<long[]> coarse = new List<long[]>();
+                    for (int k = 0; k < many; k++)
+                    {
+                        long w = U32(c, t + 4 + 8 * k), high = U32(c, t + 8 + 8 * k) & ~0x1FFFFL; int from = (int)(w >> 14), to = k + 1 < many ? (int)(U32(c, t + 12 + 8 * k) >> 14) : fines;
+                        for (int j = from; j < to; j++) { long x = U32(c, at + 4 * j), s = move(high + (x & 0x1FFFF)); if (j == from || s >> 17 != coarse[coarse.Count - 1][1] >> 17) coarse.Add(new long[] { ((long)j << 14) + (w & 0x3FFF), s }); Put(fine, 4 * j, x & ~0x1FFFFL | s & 0x1FFFF, 4); }
+                    }
+                    int place = 2 + 12 * i; v = v & ~(0xFFFFL << 18) | (long)coarse.Count << 18; Put(head, place + 2, v >> 32, 2); Put(head, place + 4, v, 4); Put(head, place + 8, head.Length + r.Count, 4);
+                    byte[] table = new byte[4 + 8 * coarse.Count]; Put(table, 0, table.Length, 4); for (int k = 0; k < coarse.Count; k++) { Put(table, 4 + 8 * k, coarse[k][0], 4); Put(table, 8 + 8 * k, coarse[k][1], 4); } r.AddRange(table); r.AddRange(fine);
+                }
+                byte[] start = new byte[6]; Put(start, 0, 2 + head.Length + r.Count, 4); start[4] = c[q + 4]; start[5] = c[q + 5]; return start.Concat(head).Concat(r).ToArray();
+            }
+            long Moved(long old) { return New[Array.BinarySearch(Old, old)]; }
+            public byte[] Table()
+            {
+                byte[] b = (byte[])c.Clone(); Put(b, 56, Packets, 4); foreach (int p in Numbers()) Put(b, p, Moved(U32(c, p)), 4);
+                List<int[]> cuts = Streams().Where(s => Gone.Contains(s[2])).ToList(); foreach (int[] s in cuts) b[s[4] + 6]--;
+                int programs = (int)U32(c, 12); int[] places = new int[] { 8, 12, 16, 20, 24 }.Where(p => U32(c, p) > 0).OrderBy(p => U32(c, p)).ToArray(); List<byte> r = new List<byte>(b.Take((int)U32(c, places[0])));
+                foreach (int place in places)
+                {
+                    int at = (int)U32(c, place), size = 4 + (int)U32(c, at); byte[] x;
+                    if (place == 16) x = Moments(Moved);
+                    else if (place == 12) { x = Cut(b.Skip(at).Take(size).ToArray(), cuts.Select(s => new int[] { s[0] - at, s[1] }).ToList()); Put(x, 0, x.Length - 4, 4); }
+                    else x = b.Skip(at).Take(size).ToArray();
+                    while (r.Count % 4 != 0) r.Add(0); byte[] pointer = new byte[4]; Put(pointer, 0, r.Count, 4); for (int i = 0; i < 4; i++) r[place + i] = pointer[i]; r.AddRange(x);
+                }
+                while (r.Count % 4 != 0) r.Add(0); return r.ToArray();
+            }
+        }
+
+        static uint Crc(byte[] b, int n) { uint r = 0xFFFFFFFF; for (int i = 0; i < n; i++) { r ^= (uint)b[i] << 24; for (int k = 0; k < 8; k++) r = (r & 0x80000000) != 0 ? r << 1 ^ 0x04C11DB7 : r << 1; } return r; }
+        static int Read(Stream f, byte[] b) { int got = 0, k; while (got < b.Length && (k = f.Read(b, got, b.Length - got)) > 0) got += k; return got; }
+        // List of the tracks inside the video file: the original packets of one copy, and those that take their place. It is repeated all along the file
+        static void Lists(string file, Clip clip, out List<byte[]> old, out List<byte[]> fresh)
+        {
+            old = new List<byte[]>(); List<byte> all = new List<byte>(); int need = int.MaxValue; byte[] b = new byte[PACKET * UNIT * 1024];
+            using (FileStream f = File.OpenRead(file))
+                for (int got, turn = 0; need > 0 && turn < 16 && (got = Read(f, b)) > 0; turn++)
+                    for (int o = 0; o + PACKET <= got && need > 0; o += PACKET)
+                    {
+                        if (b[o + 4] != 0x47) throw Broken(file); if (((b[o + 5] & 0x1F) << 8 | b[o + 6]) != clip.Pmt) continue; bool first = (b[o + 5] & 0x40) != 0; if (!first && old.Count == 0) continue; if ((b[o + 7] & 0x30) != 0x10 || first && (old.Count > 0 || b[o + 8] != 0)) throw Odd();
+                        old.Add(b.Skip(o + 8).Take(184).ToArray()); all.AddRange(old[old.Count - 1]); if (all.Count >= 4) { need = 4 + ((all[2] & 15) << 8 | all[3]) - all.Count; }
+                    }
+            if (need > 0) throw Odd();
+            byte[] a = all.ToArray(); int end = 4 + ((a[2] & 15) << 8 | a[3]) - 4, p = 13 + ((a[11] & 15) << 8 | a[12]); if (a[1] != 2 || Crc(a.Skip(1).ToArray(), end + 3) != 0) throw Odd(); List<byte> r = new List<byte>(a.Take(p));   // 1 byte before the table, and its checksum at the end
+            while (p < end) { int size = 5 + ((a[p + 3] & 15) << 8 | a[p + 4]); if (!clip.Gone.Contains((a[p + 1] & 0x1F) << 8 | a[p + 2])) r.AddRange(a.Skip(p).Take(size)); p += size; }
+            int length = r.Count; r[2] = (byte)(a[2] & 0xF0 | length >> 8); r[3] = (byte)length; byte[] sum = new byte[4]; Put(sum, 0, Crc(r.Skip(1).ToArray(), r.Count - 1), 4); r.AddRange(sum);
+            while (r.Count % 184 != 0) r.Add(0xFF); fresh = new List<byte[]>(); for (int i = 0; i < r.Count; i += 184) fresh.Add(r.Skip(i).Take(184).ToArray());
+        }
+
+        // Copies a video file; with clip, without the tracks it loses, and tells it the new packet numbers. Each packet starts with its mark: a hole left by a download does not pass
+        public static void Filter(string from, string to, Clip clip, Action<int> step)
+        {
+            bool[] gone = new bool[8192]; int pmt = -1, nth = -1, count = 0, w = 0; List<byte[]> old = null, fresh = null; long read = 0, kept = 0; byte[] b = new byte[PACKET * UNIT * 2048], o = new byte[b.Length], last = null;
+            if (clip != null) { foreach (int p in clip.Gone) gone[p] = true; pmt = clip.Pmt; Lists(from, clip, out old, out fresh); }
+            using (FileStream f = new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.Read, 1), g = new FileStream(to, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1))
+            {
+                for (int got; (got = Read(f, b)) > 0; step(got))
+                {
+                    int n = 0; if (got % PACKET != 0) throw Broken(from);
+                    for (int i = 0; i < got; i += PACKET, read++)
+                    {
+                        if (b[i + 4] != 0x47) throw Broken(from); if (clip == null) continue; int pid = (b[i + 5] & 0x1F) << 8 | b[i + 6];
+                        while (w < clip.Old.Length && clip.Old[w] <= read) clip.New[w++] = kept;
+                        if (gone[pid]) continue;
+                        if (pid == pmt)
+                        {
+                            nth = (b[i + 5] & 0x40) != 0 ? 0 : nth < 0 ? -1 : nth + 1; if (nth < 0 || nth >= old.Count) throw Odd(); for (int k = 0; k < 184; k++) if (b[i + 8 + k] != old[nth][k]) throw Odd();
+                            if (nth >= fresh.Count) continue; b[i + 7] = (byte)(b[i + 7] & 0xF0 | count++ & 15); Buffer.BlockCopy(fresh[nth], 0, b, i + 8, 184);
+                        }
+                        Buffer.BlockCopy(b, i, o, n, PACKET); n += PACKET; kept++;
+                    }
+                    if (clip == null) g.Write(b, 0, got); else { g.Write(o, 0, n); if (n > 0) last = o.Skip(n - PACKET).Take(4).ToArray(); }
+                }
+                if (clip == null) return; if (read != clip.Before) throw Broken(from);
+                while (w < clip.Old.Length) clip.New[w++] = kept;
+                byte[] empty = Enumerable.Repeat((byte)0xFF, PACKET).ToArray(); last.CopyTo(empty, 0); empty[4] = 0x47; empty[5] = 0x1F; empty[7] = 0x10; for (; kept % UNIT != 0; kept++) g.Write(empty, 0, PACKET);   // whole units of 32 packets
+                clip.Packets = kept;
+            }
         }
     }
 
