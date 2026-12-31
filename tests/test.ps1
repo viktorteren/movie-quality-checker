@@ -26,6 +26,7 @@ if (-not $reopened) {
 [MovieQualityChecker.Cache]::Load()
 $Sc = [MovieQualityChecker.Scanner]; $Ca = [MovieQualityChecker.Cache]; $Lg = [MovieQualityChecker.L]; $pr = $Sc::FindProbe($PSScriptRoot); $fl = [Reflection.BindingFlags]'Instance,NonPublic'
 $R = "$Dir\film"; $script:fail = 0; [MovieQualityChecker.MainForm]::CheckBars = $false   # it would keep in use the files that the tests move
+[MovieQualityChecker.Group]::DemoUnder = 0   # the movies of the tests last a few seconds
 
 function New-Win { $script:w = New-Object MovieQualityChecker.MainForm($pr, [string[]]@()); $script:T = $w.GetType(); $null = $w.Handle; [void][Windows.Forms.Control].GetMethod('CreateControl', $fl, $null, [Type[]]@([bool]), $null).Invoke($w, @($true)) }
 function Get-F($n) { , $T.GetField($n, $fl).GetValue($w) }
@@ -369,6 +370,10 @@ function Test-Watch {
     $shapes = @(Get-Shape); (Get-F 'films') | Where-Object { $_.Name -ne 'bars.mkv' } | ForEach-Object { $_.Real = $_.Mostly = '' }; [MovieQualityChecker.MainForm]::CheckBars = $true; $arrow = [string][char]0x2192; $script:sign = $false; $Os::Drives[$disk] = $false; $null = Step-Win { $false } 3; $shapes[0] = Get-Shape; $Os::Drives[$disk] = $true; $null = Step-Win { if ((Get-F 'lblBars').Text -like '*bars.mkv*%*' -and (Get-Shape) -like '* ...') { $script:sign = $true }; (Get-Shape) -like "*$arrow*" } 90; $shapes += Get-Shape
     # "Read the data again" looks for them too, also with the automatic check off
     $Ca::FindBars = $false; $found = { (Get-F 'lblStatus').Text -like 'bars.mkv*2?35*' }; $n0 = Step-Win { $null -eq (Get-F 'barsThread') }; [void](Get-Offer 'bars.mkv'); Call 'ReadAgain' @(); $n1 = Step-Win $found 60; (Get-F 'lblStatus').Text = ''; Call 'AskBars' @(); $n2 = Step-Win $found 60; $again = Get-Shape;
+    (Get-F 'lblStatus').Text = ''; [void](Get-Offer 'bars.mkv'); Call 'AskBars' @(); $null = Step-Win { $null -ne (Get-F 'barsCopy') } 20; Call 'PauseBars' @(); $copy = Get-F 'barsCopy'; $wait = Step-Win $found 4; $line = (Get-F 'barsText').Text; $here = $null -ne $copy -and (Get-F 'barsCopy') -eq $copy; Call 'PauseBars' @(); $end = Step-Win $found 60
+    Check ($here -and $wait -eq -1 -and $line -like 'Paused. Looking for black bars: bars.mkv*' -and $end -ge 0) "black bars: Pause holds the search, Resume ends it: $line ($end)"
+    Call 'PauseBars' @(); Call 'AskBars' @(); $rows = $T.GetMethod('BarsRows', $fl).Invoke($w, @()); $line = (Get-F 'barsText').Text; Call 'CancelBars' @(); Check ($rows.Count -eq 1 -and $line -like 'Paused.*bars.mkv' -and (Get-F 'barsAsked').Count -eq 0 -and -not (Get-F 'barsPanel').Visible -and $T.GetMethod('BarsRows', $fl).Invoke($w, @()).Count -eq 0 -and (Get-Shape) -eq $again) "black bars: Cancel empties the queue and keeps what was known"
+
     $col = (Get-F 'lv').Columns['aspetto']; $left = (Get-F 'lv').Items[0].Bounds.Left; foreach ($h in (Get-F 'lv').Columns) { if ($h.DisplayIndex -lt $col.DisplayIndex) { $left += $h.Width } }; $over = $T.GetMethod('Over', $fl); $onIt = $over.Invoke($w, @('aspetto', [int]($left + 5))) -and -not $over.Invoke($w, @('aspetto', [int]($left - 5))) -and -not $over.Invoke($w, @('aspetto', [int]($left + $col.Width + 5))); $Ca::FindBars = $true; [MovieQualityChecker.MainForm]::CheckBars = $false
     Check ($script:sign -and $again -eq $shapes[1] -and $n1 -ge 0 -and $n2 -ge 0 -and $onIt) "black bars: progress shown, and checked again on request: $script:sign $n1 $n2 $onIt | $again | $((Get-F 'lblStatus').Text)"; $Ca::Save(); $kept = [IO.File]::ReadAllText($env:MQC_CACHE) -like '*r="320:136" m=""*'; $script:asked = @(); $yes = New-Object Windows.Forms.Timer; $yes.Interval = 60; $yes.add_Tick({ $b = [Box]::Answer(6); if ($b -and $b -ne $script:asked[-1]) { $script:asked += $b } }); $yes.Start()
     $film = ((Get-F 'lv').Items | Where-Object { $_.Tag.Name -eq 'bars.mkv' }).Tag; $film.Mostly = '400:136'; Call 'ShowShape' @($film.FullPath); $both = Get-Shape; $film.Mostly = ''; Call 'ShowShape' @($film.FullPath); Check ($both -eq '1.78 (16:9)  variable 2.94 / 2.35' -and (Get-Shape) -eq $shapes[1]) "a changing format is shown after the one of the file: $both"; $film.Gaps = 'x'; [void](Get-Offer 'bars.mkv'); $off = -not $item.Enabled -and -not $film.CanLookForBars -and $item.Text -like '*incomplete*'; $film.Gaps = ''; [void](Get-Offer 'bars.mkv'); Check ($off -and $item.Enabled -and $film.CanLookForBars) 'black bars: neither checked nor hidden in an incomplete file'
@@ -643,10 +648,32 @@ function Test-Scenes {
     # time left: worked out after 5 seconds, then counted down, still while paused
     function Set-F($n, $v) { $T.GetField($n, $fl).SetValue($w, $v) }
     function Get-Left { Call 'ShowAnalysis' @(); ((Get-F 'soundText').Text -split "`n")[1] -replace '   .*' }
-    $S::Paused = $false; Set-F 'preparing' $null; Set-F 'soundNow' $film; Set-F 'analysed' 1; $l1 = Get-Left
-    Start-Sleep -Milliseconds 5200; $l2 = Get-Left; $S::Paused = $true; $null = Get-Left; $t1 = (Get-F 'soundWatch').Elapsed; Start-Sleep -Milliseconds 300; $null = Get-Left; $still = $t1 -eq (Get-F 'soundWatch').Elapsed
-    Set-F 'analysed' 50; $l3 = Get-Left; $S::Paused = $false; Set-F 'soundNow' $null
+    $jobs = Get-F 'soundJobs'; $job = New-Object 'MovieQualityChecker.MainForm+SoundJob'; $job.Film = $film; $job.Disk = 'x'; $job.Percent = 1; $jobs.Add($job)
+    $S::Paused = $false; Set-F 'preparing' $null; $l1 = Get-Left
+    Start-Sleep -Milliseconds 5200; $l2 = Get-Left; $S::Paused = $true; $null = Get-Left; $t1 = $job.Watch.Elapsed; Start-Sleep -Milliseconds 300; $null = Get-Left; $still = $t1 -eq $job.Watch.Elapsed
+    $job.Percent = 50; $l3 = Get-Left; $S::Paused = $false; $jobs.Clear()
     Check ($l1 -eq 'Time left: working it out...' -and $l2 -match '^Time left: about \d+ minutes$' -and $still -and $l3 -eq 'Time left: less than a minute') "queue: time left, without the pauses: $l1 | $l2 | $still | $l3"
+    # which disk: folders of the same drive together, a NAS apart
+    $Os = [MovieQualityChecker.Os]; $here = $Os::Disk("$d\a.mkv"); Check ($here -ne '' -and $here -eq $Os::Disk('C:\'.Replace('C:\', [IO.Path]::GetPathRoot($d))) -and $Os::Disk('\\NAS\films\a.mkv') -eq '\\nas' -and $Os::Disk('\\nas\other\b.mkv') -eq '\\nas' -and $here -ne '\\nas') "disk of a file: $here"
+    $Q = [MovieQualityChecker.QueueWindow]; $abc = [Collections.Generic.List[string]]@('a', 'b', 'c', 'd')
+    $moved = foreach ($m in @(@('c', 'd'), 0), @(@('c'), -1), @(@('a', 'b'), -1), @(@('a', 'b'), 1), @(@('d'), 1)) { $Q::Moved($abc, [Collections.Generic.List[string]]$m[0], $m[1]) -join '' }
+    Check (($moved -join ' ') -eq 'cdab acbd abcd cabd abcd') "queue: order after First, Up, Down: $moved"
+    # another movie on the same disk: it waits. On another disk: both together
+    $job.Disk = $here; $job.Percent = 10; $jobs.Add($job); Select-Only 'more*'; Call 'FindScenes' @(); $null = Step-Win { $false } 1; $held = $jobs.Count; $path = @{}; (Get-F 'films') | ForEach-Object { $path[$_.Name] = $_.FullPath }
+    Call 'ShowSoundQueue' @(); $win = Get-F 'soundWindow'; $win.List.ClearSelected(); $win.List.SetSelected(2, $true); $was = @($win.List.Items) -join '|'; $first = $win.List.Items[2].Trim()
+    $press = { param($text) $b = @($win.Controls | ForEach-Object { $_.Controls } | Where-Object { $_.Text -eq $text })[0]; if ($b.Enabled) { [void][Windows.Forms.Button].GetMethod('OnClick', $fl).Invoke($b, @(, [EventArgs]::Empty)) } }
+    & $press 'Up'; $now = @($win.List.Items) -join '|'; $kept = @($win.List.SelectedItems) -join ''; $win.List.ClearSelected(); $win.List.SetSelected(2, $true); & $press 'Remove'; $left = $win.List.Items.Count
+    Check ($held -eq 1 -and $was -match '10%' -and $win.List.Items[1].Trim() -eq $first -and $kept.Trim() -eq $first -and $left -eq 2) "queue window: same disk waits, moved up and removed: $was -> $now -> $left"
+    $job.Disk = 'other'; $two = Step-Win { $jobs.Count -eq 2 } 5; Call 'ShowAnalysis' @(); $text = (Get-F 'soundText').Text -split "`n"; $null = Step-Win { $jobs.Count -eq 1 } 40; $jobs.Clear(); $el = Step-Win { $null -eq (Get-F 'analysis') } 10; $win.Close()
+    Check ($two -ge 0 -and $text[0] -like 'Analysing 2 movies at once*' -and $el -ge 0 -and (Get-F 'soundDone') -eq 1 -and $null -eq (Get-F 'soundWindow')) "two disks: two movies at once: $($text[0..2] -join ' | ')"
+    # sound and black bars in one read: the search for the bars alone is off here, so they can only come from there
+    ffmpeg -v error -y -f lavfi -i testsrc2=size=320x136:rate=10 -f lavfi -i $expr -vf pad=320:180:0:22 -g 5 -t 60 -c:v mpeg4 -c:a flac "$d\both.mkv"
+    Call 'AddToIndex' @([string[]]@($d), $null, $false); $null = Step-Win { (Get-F 'films').Count -eq 4 -and $null -eq (Get-F 'worker') }; Select-Only 'both*'; Call 'CheckBoth' @(); $asked = (Get-F 'barsAsked').Count; $el = Step-Win { $null -eq (Get-F 'analysis') } 40
+    $both = (Get-F 'films') | Where-Object { $_.Name -eq 'both.mkv' }; $saved = $CacheT::Get($both.Key)
+    Check ($asked -eq 1 -and $el -ge 0 -and $both.Real -eq '320:136' -and $both.Mostly -eq '' -and $saved.Real -eq '320:136' -and $S::Complete($both.Scenes) -and (Get-F 'barsAsked').Count -eq 0 -and -not (Get-F 'barsPanel').Visible) "scenes and black bars in one read: $($both.Real) $($both.Scenes) (${el}s)"
+    # demos: a list of their own
+    $G = [MovieQualityChecker.Group]; $movies = $G::All | Where-Object { $_.Name -eq 'Movies' }; $G::DemoUnder = 61.5; $n = (Get-F 'films').Where({ $G::Demos.Match.Invoke($_) }).Count; $m = (Get-F 'films').Where({ $movies.Match.Invoke($_) }).Count; $G::DemoUnder = 0
+    Check ($G::All -contains $G::Demos -and $n -eq 3 -and $m -eq 1 -and -not $G::Demos.Match.Invoke($both)) "demos: $n apart, $m left among the movies"
     foreach ($i in $lv.Items) { $i.Selected = $false }
     Close-Win
 }

@@ -22,7 +22,7 @@ namespace MovieQualityChecker
         readonly List<Process> children = new List<Process>();
         readonly object childLock = new object();
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
-        public volatile bool Cancel;
+        public volatile bool Cancel, Paused;   // Paused: only the search for the black bars waits, between two points
         public volatile string Step;
         public volatile float Percent;   // of this step, -1 = unknown
 
@@ -290,33 +290,51 @@ namespace MovieQualityChecker
         public string Mostly(string whole, int w, int h) { return Main != null && tall > 1 ? Bars.Rest(whole, Main, w, h) : ""; }
         public int[] Measure(string path, int w, int h, double seconds, out int points, int most = 240)
         {
-            int n = (int)Math.Max(8, Math.Min(most, seconds / 30)), x0 = w, y0 = h, x1 = 0, y1 = 0, step = (int)(n * .618), tried = 0; points = 0; Main = null; if (seconds <= 0) throw new IOException(L.T("The duration of the movie is not known", "La durata del film non \u00e8 nota"));
+            int n = (int)Math.Max(8, Math.Min(most, seconds / 30)), step = (int)(n * .618), tried = 0; points = 0; Main = null; if (seconds <= 0) throw new IOException(L.T("The duration of the movie is not known", "La durata del film non \u00e8 nota"));
             while (Enumerable.Range(2, step).Any(k => step % k == 0 && n % k == 0)) step++;   // so every point is visited once
-            double first = seconds > 1200 ? 90 : 0, length = seconds > 1200 ? seconds - 150 : seconds; DateTime start = DateTime.UtcNow; List<int[]> seen = new List<int[]>(); bool full = false;
+            double first = seconds > 1200 ? 90 : 0, length = seconds > 1200 ? seconds - 150 : seconds; DateTime start = DateTime.UtcNow; List<int[]> seen = new List<int[]>(); int[] least = { w, h, w, h }; bool full = false;
             for (int i = 0; i < n; i++, tried++)
             {
-                double time = (DateTime.UtcNow - start).TotalMinutes / 4; if (time > 1 && (full || points >= 40) || full && points >= (seen.Any(s => (s[0] + s[1]) * 50 > h) ? 40 : 12)) break;
+                DateTime held = DateTime.UtcNow; while (Paused && !Cancel) Thread.Sleep(100); start += DateTime.UtcNow - held;
+                double time = (DateTime.UtcNow - start).TotalMinutes / 4; if (time > 1 && (full || points >= 40) || full && points >= (seen.Any(s => (s[1] + s[3]) * 50 > h) ? 40 : 12)) break;
                 Step = L.T("Looking for the black bars", "Cerco le bande nere"); Percent = (float)(100 * Math.Max((double)i / n, Math.Min(i / 40.0, Math.Min(time, 1))));
-                string args = "-v info -nostdin -nostats -skip_frame nokey -ss " + Number(first + length * ((long)i * step % n + .5) / n) + " -t 20 -i " + Os.Quote(path) + " -map 0:v:0 -frames:v 2 -vf cropdetect=limit=0.08:round=2:skip=0:reset=0 -f null -";
+                string args = "-v info -nostdin -nostats -skip_frame nokey -ss " + Number(first + length * ((long)i * step % n + .5) / n) + " -t 20 -i " + Os.Quote(path) + " -map 0:v:0 -frames:v " + (most > 40 ? 2 : 1) + " -vf cropdetect=limit=0.08:round=2:skip=0:reset=0 -f null -";   // for the mark in the list one picture is enough: a third less to read
                 Match last = Regex.Matches(Errors(args), @"crop=(\d+):(\d+):(\d+):(\d+)").Cast<Match>().LastOrDefault(); if (last == null) continue;   // black, or not readable
-                int[] v = Enumerable.Range(1, 4).Select(k => int.Parse(last.Groups[k].Value)).ToArray(); if (v[0] == 0 || v[1] == 0) continue;
-                points++; x0 = Math.Min(x0, v[2]); y0 = Math.Min(y0, v[3]); x1 = Math.Max(x1, v[2] + v[0]); y1 = Math.Max(y1, v[3] + v[1]); seen.Add(new int[] { v[3], h - v[3] - v[1] });
-                full = (w - x1 + x0) * 100 < w && (h - y1 + y0) * 100 < h;
+                int[] edges = Edges(last, w, h); if (edges == null) continue;
+                points++; seen.Add(edges); for (int k = 0; k < 4; k++) least[k] = Math.Min(least[k], edges[k]);
+                full = (least[0] + least[2]) * 100 < w && (least[1] + least[3]) * 100 < h;
             }
             Stopped(); if (!full && points < tried / 2.0) throw new IOException(L.T("Too few readable pictures to recognise the black bars", "Troppo poche immagini leggibili per riconoscere le bande nere"));
-            int[] cut = { x0, y0, w - x1, h - y1 };
+            return Judge(seen, w, h);
+        }
+        // What cropdetect says, as black lines on the left, top, right, bottom; null = a black picture
+        static int[] Edges(Match m, int w, int h)
+        {
+            int[] v = Enumerable.Range(1, 4).Select(k => int.Parse(m.Groups[k].Value)).ToArray();
+            return v[0] == 0 || v[1] == 0 ? null : new int[] { v[2], v[3], w - v[2] - v[0], h - v[3] - v[1] };
+        }
+        int[] Judge(List<int[]> seen, int w, int h)
+        {
+            Main = null; int[] cut = Enumerable.Range(0, 4).Select(k => seen.Min(s => s[k])).ToArray();
             for (int i = 0; i < 2; i++) if ((cut[i] + cut[i + 2]) * 100 < (i == 0 ? w : h)) cut[i] = cut[i + 2] = 0;   // under 1%: a thin edge, not a bar
             // A dark scene also looks lower, but not always by the same amount
-            List<int[]> low = seen.Where(s => (s[0] + s[1] - cut[1] - cut[3]) * 50 > h && Math.Abs(s[0] - s[1]) * 50 < h).GroupBy(s => (s[0] + s[1]) / 8).OrderByDescending(g => g.Count()).Select(g => g.ToList()).FirstOrDefault();
-            if (low != null && low.Count >= 3 && low.Count * 4 >= points) Main = new int[] { cut[0], low.Min(s => s[0]), cut[2], low.Min(s => s[1]) };
-            tall = seen.Count(s => (s[0] + s[1] - cut[1] - cut[3]) * 50 <= h);
+            List<int[]> low = seen.Where(s => (s[1] + s[3] - cut[1] - cut[3]) * 50 > h && Math.Abs(s[1] - s[3]) * 50 < h).GroupBy(s => (s[1] + s[3]) / 8).OrderByDescending(g => g.Count()).Select(g => g.ToList()).FirstOrDefault();
+            if (low != null && low.Count >= 3 && low.Count * 4 >= seen.Count) Main = new int[] { cut[0], low.Min(s => s[1]), cut[2], low.Min(s => s[3]) };
+            tall = seen.Count(s => (s[1] + s[3] - cut[1] - cut[3]) * 50 <= h);
             return cut;
         }
+        // The same from single pictures put aside while the whole movie was being read for its sound (see Speakers.Measure): nothing is read twice
+        int[] FromPictures(string file, int w, int h)
+        {
+            List<int[]> seen = Regex.Matches(Errors("-v info -nostdin -nostats -i " + Os.Quote(file) + " -map 0:v:0 -vf cropdetect=limit=0.08:round=2:skip=0:reset=1 -f null -"), @"crop=(\d+):(\d+):(\d+):(\d+)").Cast<Match>().Select(m => Edges(m, w, h)).Where(e => e != null).ToList();
+            if (seen.Count < 8) throw new IOException(L.T("Too few readable pictures to recognise the black bars", "Troppo poche immagini leggibili per riconoscere le bande nere"));
+            return Judge(seen, w, h);
+        }
         // Shape of the picture without the black bars recorded in it, "" = no bars. Fewer points than for hiding them: it is only a mark in the list. Sets f.Mostly too
-        public string Real(Film f)
+        public string Real(Film f, string pictures = null)
         {
             string path = Scanner.Media(f); if (Mkv(path)) try { if (Bars.Any(Bars.Get(path))) { f.Mostly = f.Mostly ?? ""; return ""; } } catch (IOException) { }   // already hidden
-            int w, h, points; Frame(new Film { Probe = path }, probe, out w, out h); string real = Bars.Rest(f.Shape, Measure(path, w, h, f.Seconds, out points, 40), w, h); f.Mostly = Mostly(f.Shape, w, h); return real;
+            int w, h, points; Frame(new Film { Probe = path }, probe, out w, out h); string real = Bars.Rest(f.Shape, pictures != null ? FromPictures(pictures, w, h) : Measure(path, w, h, f.Seconds, out points, 40), w, h); f.Mostly = Mostly(f.Shape, w, h); return real;
         }
         // What ffmpeg writes about the pictures it reads
         public bool Gentle;   // set by the check of the whole list
