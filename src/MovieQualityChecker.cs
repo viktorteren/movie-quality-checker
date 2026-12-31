@@ -25,7 +25,7 @@ using System.IO.Compression;
 
 [assembly: AssemblyTitle("Movie quality checker")]
 [assembly: AssemblyProduct("Movie quality checker")]
-[assembly: AssemblyVersion("0.7.23.0")]
+[assembly: AssemblyVersion("0.7.24.0")]
 
 namespace MovieQualityChecker
 {
@@ -1664,7 +1664,8 @@ namespace MovieQualityChecker
                     // without the logos at the start and the cards at the end, like the search for the black bars. ld and st: the time of the next picture
                     double first = duration > 1200 ? 90 : 0, last = duration > 1200 ? duration - 60 : duration; Func<double, string> n0 = v => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
                     split += " -map 0:v:0 -c:v copy -bsf:v " + Os.Quote("noise=drop='if(key*gte(pts*tb\\,max(ld(0)\\," + n0(first) + "))*lt(pts*tb\\," + n0(last) + ")\\,st(0\\,pts*tb+" + n0((last - first) / 80) + ")*0\\,1)'") + " " + Os.Quote(stills);
-                }                double read = 0, done = 0; int share = height ? 50 : 100;
+                }
+                double read = 0, done = 0; int share = height ? 50 : 100;
                 Action show = () => { if (percent != null && duration > 0) percent((int)Math.Max(0, Math.Min(100, read + done))); };
                 // the parts of the track are decoded while the movie is still being read. 86400: seconds in a day, longer than any movie
                 double[] moved = new double[86400], up = new double[86400], back = new double[86400], all = new double[86400];
@@ -2443,7 +2444,7 @@ namespace MovieQualityChecker
         readonly System.Windows.Forms.Timer soundTimer = new System.Windows.Forms.Timer { Interval = 300 };
         readonly Panel scenePanel = new Panel { Dock = DockStyle.Right, Visible = false };
         int sceneCol = -1; bool sceneAsc;   // -1 = as analysed: by speaker, best first
-        readonly Label sceneHead = new Label { Dock = DockStyle.Top, Height = 34, AutoEllipsis = true };
+        readonly Label sceneHead = new Label { Dock = DockStyle.Top, Height = 50, AutoEllipsis = true };
         readonly ListView sceneList = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false };
 
         static bool CanAnalyse(Film f) { return !f.IsAudio && f.Err == null && f.Key != null && Speakers.Pick(f.Tracks) != null; }
@@ -2608,6 +2609,12 @@ namespace MovieQualityChecker
             int high = 66 + (now.Length > 1 ? now.Length * soundText.Font.Height : 0), percent = now.Length == 0 ? 0 : (int)now.Average(j => j.Percent); if (soundPanel.Height != high) soundPanel.Height = high;
             soundProg.Style = percent == 0 ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous; soundProg.Value = Math.Max(0, Math.Min(100, percent));
         }
+        // Which track the scenes were found in: the player often starts with another one, where they sound different
+        static string RatedText(Film f)
+        {
+            Track t = Speakers.Pick(f.Tracks); if (t == null) return "";
+            return "\n" + L.T("Rated track: ", "Traccia valutata: ") + (t.Lang == "" ? "?" : Title(t.Lang)) + ", " + t.Label + "." + (f.Tracks.Count < 2 ? "" : L.T(" Choose it in the player (A key in MPC-BE).", " Sceglila nel lettore (tasto A in MPC-BE)."));
+        }
         void ShowScenes(Film f)
         {
             bool show = f != null && !string.IsNullOrEmpty(f.Scenes);
@@ -2616,7 +2623,7 @@ namespace MovieQualityChecker
             if (key == (string)sceneList.Tag) return;
             sceneList.Tag = key; sceneList.Items.Clear();
             if (!show) return;
-            sceneHead.Text = L.T("Score ", "Punteggio ") + Speakers.Points(f.Scenes) + ":  " + Speakers.Summary(f.Scenes) + L.T("  (1 to 5)\nHow much the movie uses those speakers, not how good yours are.", "  (da 1 a 5)\nQuanto il film usa quei diffusori, non quanto sono buoni i tuoi.");
+            sceneHead.Text = L.T("Score ", "Punteggio ") + Speakers.Points(f.Scenes) + ":  " + Speakers.Summary(f.Scenes) + L.T("  (1 to 5)\nHow much the movie uses those speakers, not how good yours are.", "  (da 1 a 5)\nQuanto il film usa quei diffusori, non quanto sono buoni i tuoi.") + RatedText(f);
             foreach (Speakers.Scene s in Speakers.Scenes(f.Scenes).OrderByDescending(x => x.Zone == 'p'))
                 sceneList.Items.Add(new ListViewItem(new string[] { TimeSpan.FromSeconds(s.Start).ToString(@"h\:mm\:ss"), Speakers.ZoneName(s.Zone), s.Length > 0 ? TimeSpan.FromSeconds(s.Length).ToString(@"m\:ss") : "", s.Zone == 'p' ? s.Percent.ToString() : "", s.Zone == 'p' ? "" : s.Percent + "%" }) { Tag = s });
             SortScenes();
@@ -2665,8 +2672,9 @@ namespace MovieQualityChecker
             if (s[0].Err == null && s[0].ElHelp != "") sb.AppendLine("  " + s[0].ElHelp.Replace("\n", "\r\n  "));
             if (s[0].Err == null && s[0].DvHelp != "") sb.AppendLine("  " + s[0].DvHelp.Replace("\n", " "));
             if (s[0].Err == null && s[0].LightText != "") sb.AppendLine(L.T("  Brightness: ", "  Luminosit\u00e0: ") + s[0].LightText);
+            Track rated = string.IsNullOrEmpty(s[0].Scenes) ? null : Speakers.Pick(s[0].Tracks);
             foreach (Track t in s[0].Tracks)
-                sb.AppendLine(string.Format("  {0,-5}{1,-32}{2,-15}{3}{4}", t.Lang == "" ? "?" : t.Lang, t.Label, t.Quality, t.Title, t.Extra ? L.T("   [commentary or audio description: not counted]", "   [commento o audiodescrizione: non conta]") : "") + (t.Set ? L.T("   [language set by you]", "   [lingua indicata da te]") : ""));
+                sb.AppendLine(string.Format("  {0,-5}{1,-32}{2,-15}{3}{4}", t.Lang == "" ? "?" : t.Lang, t.Label, t.Quality, t.Title, t.Extra ? L.T("   [commentary or audio description: not counted]", "   [commento o audiodescrizione: non conta]") : "") + (t.Set ? L.T("   [language set by you]", "   [lingua indicata da te]") : "") + (t == rated ? L.T("   [rated for the scenes]", "   [valutata per le scene]") : ""));
             if (s[0].Tracks.Any(t => t.Guessed)) sb.AppendLine(L.T("  ? = language not stated in the file, guessed from the track title or the file name", "  ? = lingua non dichiarata nel file, dedotta dal titolo della traccia o dal nome del file"));
             txtInfo.Text = sb.ToString();
         }
@@ -3205,7 +3213,7 @@ namespace MovieQualityChecker
                 if (to.Count == 0) to.Add("Dolby Vision", null, (s, e) => OpenKodi(f, null, at));
                 if (f.DvAdded) to.Add(L.T("(keep this app open while it plays)", "(tieni aperta questa app durante il film)")).Enabled = false;
             }
-            if (kodi && !f.DvOnWindows && !f.DvAdded) to.Add("Kodi", null, (s, e) => OpenKodi(f, null, at));
+            if (kodi && !f.DvOnWindows && !f.DvAdded) to.Add("Kodi", null, (s, e) => OpenKodi(f, at < 0 ? null : Speakers.Pick(f.Tracks), at));   // a scene: with the track it was found in
             if (to.Count > 0 && Mix.Dubs(f.Tracks).Count > 0) to.Add(new ToolStripSeparator());
             foreach (Track t in sorted(Mix.Dubs(f.Tracks)))
             {

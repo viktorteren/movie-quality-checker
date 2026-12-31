@@ -27,6 +27,7 @@ if (-not $reopened) {
 $Sc = [MovieQualityChecker.Scanner]; $Ca = [MovieQualityChecker.Cache]; $Lg = [MovieQualityChecker.L]; $pr = $Sc::FindProbe($PSScriptRoot); $fl = [Reflection.BindingFlags]'Instance,NonPublic'
 $R = "$Dir\film"; $script:fail = 0; [MovieQualityChecker.MainForm]::CheckBars = $false   # it would keep in use the files that the tests move
 [MovieQualityChecker.Group]::DemoUnder = 0   # the movies of the tests last a few seconds
+$Sc::Player = 'mqc-no-player'   # a movie open on this PC must not change the result
 
 function New-Win { $script:w = New-Object MovieQualityChecker.MainForm($pr, [string[]]@()); $script:T = $w.GetType(); $null = $w.Handle; [void][Windows.Forms.Control].GetMethod('CreateControl', $fl, $null, [Type[]]@([bool]), $null).Invoke($w, @($true)) }
 function Get-F($n) { , $T.GetField($n, $fl).GetValue($w) }
@@ -617,6 +618,9 @@ function Test-Scenes {
     Check ($lv.Columns.ContainsKey('prova') -and $lv.Columns.ContainsKey('picco') -and (Get-F 'sceneList').Items.Count -ge 1 -and $lv.SelectedItems.Count -eq 1) 'column added and scenes listed for the selected movie'
     $rows = @((Get-F 'sceneList').Items | ForEach-Object { "$($_.SubItems[2].Text)/$($_.SubItems[3].Text)/$($_.SubItems[4].Text)" })
     Check ($rows[0] -match '^\d+:\d\d/\d+/$' -and @($rows | Where-Object { $_ -match '^//\d+%$' }).Count -ge 1 -and @($rows | Where-Object { $_ -match '/\d+/\d' }).Count -eq 0) "scene list: score and percent in their own column: $($rows -join ' | ')"
+    # the player may start with another track: the rated one is named, with how to choose it only if there are others
+    $texts = foreach ($n in 1, 2) { $T.GetMethod('RatedText', [Reflection.BindingFlags]'Static,NonPublic').Invoke($null, [object[]]@($film.PSObject.BaseObject)).Trim(); $film.Tracks.Add((New-Object MovieQualityChecker.Track)) }; $film.Tracks.RemoveRange(1, 2)
+    Check ($texts[0] -match '^Rated track: \?, .*7\.1.*\.$' -and $texts[1] -like "$($texts[0]) Choose it in the player*" -and (Get-F 'sceneHead').Text -like "*$($texts[0])*" -and (Get-F 'txtInfo').Text.Contains('[rated for the scenes]')) "rated track named: $($texts -join ' | ')"
     # right click on a scene, without showing the menu; the exe itself stands for Kodi
     $list = Get-F 'sceneList'; $list.Items[0].Selected = $true; $CacheT = [MovieQualityChecker.Cache]; $ownKodi = $CacheT::Kodi
     $texts = foreach ($k in '', $Exe) { $CacheT::Kodi = $k; $ask = New-Object ComponentModel.CancelEventArgs $true; [Windows.Forms.ToolStripDropDown].GetMethod('OnOpening', [Reflection.BindingFlags]'Instance,NonPublic').Invoke($list.ContextMenuStrip, [object[]]@($ask.PSObject.BaseObject)) | Out-Null; "$($ask.Cancel): $(@($list.ContextMenuStrip.Items | ForEach-Object { $_.Text }) -join ',')" }
